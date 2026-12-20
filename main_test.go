@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand"
 	"net/http"
@@ -686,7 +688,218 @@ func TestHelpForms(t *testing.T) {
 			t.Errorf("run(%q) = %v, want errHelp", args, err)
 		}
 	}
-	if !strings.Contains(usage, "-h, --help") {
-		t.Error("usage should mention -h, --help")
+	for _, flag := range []string{"-h, --help", "--proxy", "--skip-ssl", "-y, --yes", "--sha256"} {
+		if !strings.Contains(usage, flag) {
+			t.Errorf("usage should mention %s", flag)
+		}
+	}
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf("%x", sum)
+}
+
+func TestParseProxy(t *testing.T) {
+	for _, in := range []string{
+		"http://127.0.0.1:8080",
+		"https://proxy.example:443",
+		"socks5://user:pass@127.0.0.1:1080",
+	} {
+		if _, err := parseProxy(in); err != nil {
+			t.Errorf("parseProxy(%q) error: %v", in, err)
+		}
+	}
+	for _, in := range []string{"", "127.0.0.1:8080", "ftp://proxy", "http://", "socks5h://127.0.0.1:1080"} {
+		if _, err := parseProxy(in); err == nil {
+			t.Errorf("parseProxy(%q) succeeded, want error", in)
+		}
+	}
+}
+
+func TestParseSHA256(t *testing.T) {
+	sum := sha256Hex([]byte("hello"))
+	if got, err := parseSHA256(sum); err != nil || got != sum {
+		t.Fatalf("parseSHA256(%q) = %q, %v", sum, got, err)
+	}
+	if got, err := parseSHA256("SHA256:" + strings.ToUpper(sum)); err != nil || got != sum {
+		t.Fatalf("parseSHA256 with prefix uppercase = %q, %v", got, err)
+	}
+	for _, in := range []string{"", "abc", strings.Repeat("g", 64), sum + "0"} {
+		if _, err := parseSHA256(in); err == nil {
+			t.Errorf("parseSHA256(%q) succeeded, want error", in)
+		}
+	}
+}
+
+func TestBuildHTTPClient(t *testing.T) {
+	proxy, err := parseProxy("http://127.0.0.1:8080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := buildHTTPClient(proxy, true)
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("transport is not *http.Transport")
+	}
+	if transport.TLSClientConfig == nil || !transport.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("InsecureSkipVerify should be true")
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := transport.Proxy(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.String() != proxy.String() {
+		t.Fatalf("proxy = %v, want %v", got, proxy)
+	}
+
+	plain := buildHTTPClient(nil, false)
+	plainTransport := plain.Transport.(*http.Transport)
+	if plainTransport.TLSClientConfig != nil && plainTransport.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("InsecureSkipVerify should be false by default")
+	}
+}
+
+func TestConfirmSkipSSL(t *testing.T) {
+	orig := promptConfirm
+	defer func() { promptConfirm = orig }()
+
+	called := false
+	promptConfirm = func(string) (string, error) {
+		called = true
+		return "n", nil
+	}
+	if err := confirmSkipSSL(true); err != nil {
+		t.Fatalf("confirmSkipSSL(true) = %v", err)
+	}
+	if called {
+		t.Fatal("--yes should not prompt")
+	}
+
+	for _, answer := range []string{"y", "Y"} {
+		promptConfirm = func(string) (string, error) { return answer, nil }
+		if err := confirmSkipSSL(false); err != nil {
+			t.Errorf("answer %q: %v", answer, err)
+		}
+	}
+	for _, answer := range []string{"n", "", "no"} {
+		promptConfirm = func(string) (string, error) { return answer, nil }
+		if err := confirmSkipSSL(false); err == nil {
+			t.Errorf("answer %q should be refused", answer)
+		}
+	}
+	promptConfirm = func(string) (string, error) { return "", io.EOF }
+	if err := confirmSkipSSL(false); err == nil || !strings.Contains(err.Error(), "--yes") {
+		t.Errorf("EOF err = %v, want hint about --yes", err)
+	}
+}
+
+func TestRunSkipSSLRefused(t *testing.T) {
+	orig := promptConfirm
+	promptConfirm = func(string) (string, error) { return "n", nil }
+	defer func() { promptConfirm = orig }()
+
+	out := filepath.Join(t.TempDir(), "a.txt")
+	err := run([]string{"raw", "--skip-ssl", "owner/repo/main/a.txt", out})
+	if err == nil || !strings.Contains(err.Error(), "not confirmed") {
+		t.Fatalf("err = %v, want not confirmed", err)
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Fatalf("file should not be created, stat err = %v", statErr)
+	}
+}
+
+func TestRunWithProxy(t *testing.T) {
+	proxied := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied = true
+		if r.Host != "raw.example.invalid" {
+			t.Errorf("r.Host = %q", r.Host)
+		}
+		io.WriteString(w, "via proxy")
+	}))
+	defer srv.Close()
+	orig := rawBaseURL
+	rawBaseURL = "http://raw.example.invalid"
+	defer func() { rawBaseURL = orig }()
+
+	out := filepath.Join(t.TempDir(), "a.txt")
+	if err := run([]string{"raw", "--proxy", srv.URL, "owner/repo/main/a.txt", out}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "via proxy" || !proxied {
+		t.Fatalf("data=%q proxied=%v", data, proxied)
+	}
+}
+
+func TestDownloadRawSHA256(t *testing.T) {
+	payload := []byte("hello sha256")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(payload)
+	}))
+	defer srv.Close()
+	orig := rawBaseURL
+	rawBaseURL = srv.URL
+	defer func() { rawBaseURL = orig }()
+
+	out := filepath.Join(t.TempDir(), "a.txt")
+	if err := downloadRaw("owner/repo/main/a.txt", out, downloadOptions{sha256: sha256Hex(payload)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(out); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := downloadRaw("owner/repo/main/a.txt", out, downloadOptions{sha256: strings.Repeat("0", 64)}); err == nil ||
+		!strings.Contains(err.Error(), "sha256 mismatch") {
+		t.Fatalf("err = %v, want sha256 mismatch", err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("mismatched file should be removed, stat err = %v", err)
+	}
+}
+
+func TestCodeloadSHA256(t *testing.T) {
+	archive := gzipData(t, testArchive(t))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(archive)
+	}))
+	defer srv.Close()
+	orig := codeloadBaseURL
+	codeloadBaseURL = srv.URL
+	defer func() { codeloadBaseURL = orig }()
+
+	out := t.TempDir()
+	want := sha256Hex([]byte("hello"))
+	if err := downloadFromCodeload("owner/repo/main/dir/a.txt", out, false,
+		downloadOptions{sha256: want}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := downloadFromCodeload("owner/repo/main/dir/a.txt", out, false,
+		downloadOptions{sha256: strings.Repeat("0", 64)}); err == nil ||
+		!strings.Contains(err.Error(), "sha256 mismatch") {
+		t.Fatalf("err = %v, want sha256 mismatch", err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "a.txt")); !os.IsNotExist(err) {
+		t.Fatalf("mismatched file should be removed, stat err = %v", err)
+	}
+}
+
+func TestRunSHA256WithRecursiveRejected(t *testing.T) {
+	err := run([]string{"codeload", "-r", "--sha256", strings.Repeat("a", 64), "owner/repo/main/dir"})
+	if err == nil || !strings.Contains(err.Error(), "--sha256 cannot be used with -r") {
+		t.Fatalf("err = %v", err)
 	}
 }

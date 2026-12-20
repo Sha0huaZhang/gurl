@@ -2,8 +2,10 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
 	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -30,13 +32,16 @@ dest defaults to . (current directory).
   -C, --continue          resume interrupted downloads (like curl -C -)
       --retry N           retry failed downloads up to N times (default 0)
       --retry-delay D     delay between retries, e.g. 2 or 500ms (default 1s)
+      --proxy URL         use HTTP/SOCKS5 proxy (http://, https://, socks5://)
+      --skip-ssl          skip TLS certificate verification (insecure)
+  -y, --yes               answer yes to prompts (e.g. --skip-ssl non-interactively)
+      --sha256 HEX        verify the downloaded file's SHA-256
 `
 
 var (
 	errHelp         = errors.New("help requested")
 	rawBaseURL      = "https://raw.githubusercontent.com"
 	codeloadBaseURL = "https://codeload.github.com"
-	httpClient      = http.DefaultClient
 	sleep           = time.Sleep
 )
 
@@ -54,6 +59,10 @@ func main() {
 func run(args []string) error {
 	recursive := false
 	resume := false
+	skipSSL := false
+	assumeYes := false
+	var proxyURL *url.URL
+	var sha256Sum string
 	retry := retryConfig{delay: time.Second}
 	var positional []string
 	flagsDone := false
@@ -68,6 +77,10 @@ func run(args []string) error {
 			recursive = true
 		case a == "-C" || a == "--continue":
 			resume = true
+		case a == "--skip-ssl":
+			skipSSL = true
+		case a == "-y" || a == "--yes":
+			assumeYes = true
 		case a == "-h" || a == "--help":
 			return errHelp
 		case a == "--retry" || strings.HasPrefix(a, "--retry="):
@@ -92,6 +105,28 @@ func run(args []string) error {
 			}
 			retry.delay = d
 			i = next
+		case a == "--proxy" || strings.HasPrefix(a, "--proxy="):
+			value, next, err := flagValue(args, i, "--proxy")
+			if err != nil {
+				return err
+			}
+			u, err := parseProxy(value)
+			if err != nil {
+				return err
+			}
+			proxyURL = u
+			i = next
+		case a == "--sha256" || strings.HasPrefix(a, "--sha256="):
+			value, next, err := flagValue(args, i, "--sha256")
+			if err != nil {
+				return err
+			}
+			sum, err := parseSHA256(value)
+			if err != nil {
+				return err
+			}
+			sha256Sum = sum
+			i = next
 		case strings.HasPrefix(a, "-"):
 			return fmt.Errorf("unknown flag %q", a)
 		default:
@@ -113,19 +148,32 @@ func run(args []string) error {
 	if len(positional) == 3 {
 		dest = positional[2]
 	}
-
-	opts := downloadOptions{retry: retry, resume: resume}
-	switch cmd {
-	case "raw":
-		if recursive {
-			return errors.New("-r is only supported by codeload")
-		}
-		return downloadRaw(spec, dest, opts)
-	case "codeload":
-		return downloadFromCodeload(spec, dest, recursive, opts)
-	default:
+	if cmd != "raw" && cmd != "codeload" {
 		return fmt.Errorf("unknown subcommand %q\n%s", cmd, usage)
 	}
+	if cmd == "raw" && recursive {
+		return errors.New("-r is only supported by codeload")
+	}
+	if cmd == "codeload" && recursive && sha256Sum != "" {
+		return errors.New("--sha256 cannot be used with -r")
+	}
+
+	if skipSSL {
+		if err := confirmSkipSSL(assumeYes); err != nil {
+			return err
+		}
+	}
+
+	opts := downloadOptions{
+		retry:  retry,
+		resume: resume,
+		sha256: sha256Sum,
+		client: buildHTTPClient(proxyURL, skipSSL),
+	}
+	if cmd == "raw" {
+		return downloadRaw(spec, dest, opts)
+	}
+	return downloadFromCodeload(spec, dest, recursive, opts)
 }
 
 func flagValue(args []string, i int, name string) (string, int, error) {
@@ -157,6 +205,81 @@ func parseDelay(s string) (time.Duration, error) {
 		return time.Duration(f * float64(time.Second)), nil
 	}
 	return 0, fmt.Errorf("invalid --retry-delay value %q", s)
+}
+
+func parseProxy(value string) (*url.URL, error) {
+	lower := strings.ToLower(value)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") &&
+		!strings.HasPrefix(lower, "socks5://") {
+		return nil, fmt.Errorf("invalid --proxy %q (expected http://, https://, or socks5://)", value)
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("invalid --proxy %q", value)
+	}
+	return u, nil
+}
+
+func parseSHA256(value string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(value))
+	v = strings.TrimPrefix(v, "sha256:")
+	if len(v) != 64 {
+		return "", fmt.Errorf("invalid --sha256 value %q (want 64 hex characters)", value)
+	}
+	for _, c := range v {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return "", fmt.Errorf("invalid --sha256 value %q (want 64 hex characters)", value)
+		}
+	}
+	return v, nil
+}
+
+func buildHTTPClient(proxyURL *url.URL, skipSSL bool) *http.Client {
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{Proxy: http.ProxyFromEnvironment}
+	}
+	if proxyURL != nil {
+		transport.Proxy = http.ProxyURL(proxyURL)
+	}
+	if skipSSL {
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	return &http.Client{Transport: transport}
+}
+
+var promptConfirm = func(prompt string) (string, error) {
+	fmt.Fprint(os.Stderr, prompt)
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
+
+func confirmSkipSSL(yes bool) error {
+	warning := "gurl: --skip-ssl disables TLS certificate verification (insecure)."
+	if yes {
+		fmt.Fprintln(os.Stderr, warning)
+		return nil
+	}
+	answer, err := promptConfirm(warning + "\nContinue? [y/N]: ")
+	if err != nil && answer == "" {
+		return errors.New("--skip-ssl was not confirmed (use --yes for non-interactive runs)")
+	}
+	if answer != "y" && answer != "Y" {
+		return errors.New("--skip-ssl was not confirmed")
+	}
+	return nil
+}
+
+func clientFor(c *http.Client) *http.Client {
+	if c != nil {
+		return c
+	}
+	return http.DefaultClient
 }
 
 func splitSpec(spec string) ([]string, error) {
@@ -194,6 +317,8 @@ type retryConfig struct {
 type downloadOptions struct {
 	retry  retryConfig
 	resume bool
+	sha256 string
+	client *http.Client
 }
 
 type statusError struct {
@@ -257,12 +382,12 @@ func newRequest(link string, rangeStart int64) (*http.Request, error) {
 	return req, nil
 }
 
-func get(link string) (*http.Response, error) {
+func get(client *http.Client, link string) (*http.Response, error) {
 	req, err := newRequest(link, 0)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -273,12 +398,12 @@ func get(link string) (*http.Response, error) {
 	return resp, nil
 }
 
-func getWithRange(link string, start int64) (*http.Response, error) {
+func getWithRange(client *http.Client, link string, start int64) (*http.Response, error) {
 	req, err := newRequest(link, start)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -288,6 +413,28 @@ func getWithRange(link string, start int64) (*http.Response, error) {
 	}
 	resp.Body.Close()
 	return nil, &statusError{url: link, code: resp.StatusCode, status: resp.Status}
+}
+
+func verifySHA256File(path, expected string) error {
+	if expected == "" {
+		return nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	sum := sha256.New()
+	_, copyErr := io.Copy(sum, file)
+	file.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	got := fmt.Sprintf("%x", sum.Sum(nil))
+	if !strings.EqualFold(got, expected) {
+		os.Remove(path)
+		return fmt.Errorf("sha256 mismatch for %s: got %s, want %s", path, got, expected)
+	}
+	return nil
 }
 
 func downloadRaw(spec, dest string, opts downloadOptions) error {
@@ -302,17 +449,25 @@ func downloadRaw(spec, dest string, opts downloadOptions) error {
 	name := parts[len(parts)-1]
 	out := resolveDest(dest, name)
 	link := rawURL(parts)
+	client := clientFor(opts.client)
+
+	var downloadErr error
 	if opts.resume {
-		return downloadWithResume(link, out, 0o644, opts.retry)
+		downloadErr = downloadWithResume(client, link, out, 0o644, opts.retry)
+	} else {
+		downloadErr = withRetry(opts.retry, func() error {
+			resp, err := get(client, link)
+			if err != nil {
+				return err
+			}
+			defer resp.Body.Close()
+			return writeFile(resp.Body, out, 0o644)
+		})
 	}
-	return withRetry(opts.retry, func() error {
-		resp, err := get(link)
-		if err != nil {
-			return err
-		}
-		defer resp.Body.Close()
-		return writeFile(resp.Body, out, 0o644)
-	})
+	if downloadErr != nil {
+		return downloadErr
+	}
+	return verifySHA256File(out, opts.sha256)
 }
 
 func downloadFromCodeload(spec, dest string, recursive bool, opts downloadOptions) error {
@@ -330,26 +485,33 @@ func downloadFromCodeload(spec, dest string, recursive bool, opts downloadOption
 		target = ""
 	}
 	link := codeloadArchiveURL(owner, repo, branch)
+	client := clientFor(opts.client)
 
 	// No path given: download the whole archive unless -r asks to unpack it.
 	if target == "" && !recursive {
 		out := resolveDest(dest, repo+"-"+branch+".tar.gz")
+		var downloadErr error
 		if opts.resume {
-			return downloadWithResume(link, out, 0o644, opts.retry)
+			downloadErr = downloadWithResume(client, link, out, 0o644, opts.retry)
+		} else {
+			downloadErr = withRetry(opts.retry, func() error {
+				resp, err := get(client, link)
+				if err != nil {
+					return err
+				}
+				defer resp.Body.Close()
+				return writeFile(resp.Body, out, 0o644)
+			})
 		}
-		return withRetry(opts.retry, func() error {
-			resp, err := get(link)
-			if err != nil {
-				return err
-			}
-			defer resp.Body.Close()
-			return writeFile(resp.Body, out, 0o644)
-		})
+		if downloadErr != nil {
+			return downloadErr
+		}
+		return verifySHA256File(out, opts.sha256)
 	}
 
 	if opts.resume {
 		archivePath := codeloadWorkPath(dest, target, owner, repo, branch)
-		if err := downloadWithResume(link, archivePath, 0o644, opts.retry); err != nil {
+		if err := downloadWithResume(client, link, archivePath, 0o644, opts.retry); err != nil {
 			return err
 		}
 		defer os.Remove(archivePath)
@@ -363,24 +525,33 @@ func downloadFromCodeload(spec, dest string, recursive bool, opts downloadOption
 			return err
 		}
 		defer extract.Close()
-		return extractTarArchive(extract, owner, repo, branch, target, dest, recursive)
+		if err := extractTarArchive(extract, owner, repo, branch, target, dest, recursive); err != nil {
+			return err
+		}
+	} else {
+		if err := withRetry(opts.retry, func() error {
+			resp, err := get(client, link)
+			if err != nil {
+				return err
+			}
+			defer resp.Body.Close()
+
+			gz, err := gzip.NewReader(resp.Body)
+			if err != nil {
+				return err
+			}
+			defer gz.Close()
+
+			return extractTarArchive(gz, owner, repo, branch, target, dest, recursive)
+		}); err != nil {
+			return err
+		}
 	}
-
-	return withRetry(opts.retry, func() error {
-		resp, err := get(link)
-		if err != nil {
-			return err
-		}
-		defer resp.Body.Close()
-
-		gz, err := gzip.NewReader(resp.Body)
-		if err != nil {
-			return err
-		}
-		defer gz.Close()
-
-		return extractTarArchive(gz, owner, repo, branch, target, dest, recursive)
-	})
+	if opts.sha256 != "" {
+		out := resolveDest(dest, path.Base(target))
+		return verifySHA256File(out, opts.sha256)
+	}
+	return nil
 }
 
 const (
@@ -463,7 +634,7 @@ func parseContentRange(header string) (start, total *int64) {
 	return start, total
 }
 
-func downloadWithResume(link, finalPath string, perm os.FileMode, retry retryConfig) error {
+func downloadWithResume(client *http.Client, link, finalPath string, perm os.FileMode, retry retryConfig) error {
 	if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
 		return err
 	}
@@ -484,7 +655,7 @@ func downloadWithResume(link, finalPath string, perm os.FileMode, retry retryCon
 	inner:
 		for {
 			floor = existing
-			resp, err := getWithRange(link, existing)
+			resp, err := getWithRange(client, link, existing)
 			if err != nil {
 				lastErr = err
 				break inner

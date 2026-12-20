@@ -20,6 +20,10 @@ gurl codeload [-r] OWNER/REPO/BRANCH[/path/to/file|dir] [dest]
   - `codeload` 解包文件/目录时，`-C` 会把归档下载到同目录临时文件 `.gurl-<repo>-<hash>.tar.gz`（中断后保留下 `.part`）再解压，成功后清理。
 - `--retry N`：失败后最多重试 `N` 次，默认 `0`（不重试）。只对网络错误和 HTTP 408/429/5xx 重试，404 等不重试。开启 `-C` 时重试也会接着 `.part` 续传。
 - `--retry-delay D`：每次重试前的等待时间，默认 `1s`；可写 `2`（秒）或 Go duration 如 `500ms`、`2s`。
+- `--proxy URL`：使用代理，支持 `http://`、`https://`、`socks5://` 前缀，例如 `--proxy http://127.0.0.1:8080`；不指定时沿用环境变量里的代理设置。
+- `--skip-ssl`：跳过 TLS 证书校验（**insecure**，可能导致中间人攻击）。使用时会打印警告并询问 `Continue? [y/N]`，只有 `y`/`Y` 才继续，否则中止；非交互环境需要配合 `-y/--yes` 明确确认。
+- `-y`, `--yes`：预先同意提示，例如在脚本里使用 `--skip-ssl -y`。
+- `--sha256 HEX`：下载完成后校验文件的 SHA-256，不匹配则删除文件并报错。适用于 `raw` 单文件、`codeload` 单文件或整包归档；与 `-r` 递归解出多个文件不兼容。也接受 `sha256:<hex>` 前缀写法（大小写不敏感）。
 
 - `raw`：从 `raw.githubusercontent.com` 下载单个文件。
 - `codeload`：从 `codeload.github.com` 下载该分支的 `tar.gz` 归档，并流式取出指定文件。
@@ -54,6 +58,10 @@ gurl raw --retry 3 --retry-delay 2 octocat/Hello-World/master/README out/
 
 # 断点续传（中断后再执行同一条命令）
 gurl raw -C owner/repo/main/big.bin out/
+
+# 校验 SHA-256、走代理、跳过证书校验（需要确认或 -y）
+gurl raw --sha256 <64位hex> --proxy http://127.0.0.1:8080 owner/repo/main/a.txt out/
+gurl raw --skip-ssl -y owner/repo/main/a.txt out/
 ```
 
 ### 目标路径规则
