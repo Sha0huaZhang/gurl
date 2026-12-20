@@ -25,6 +25,7 @@ const usage = `usage:
   gurl codeload [-r] OWNER/REPO/BRANCH[/path/to/file|dir] [dest]
 
 dest defaults to . (current directory).
+  -h, --help              show this help (also: gurl help)
   -r, --recursive         extract a directory recursively (codeload only)
   -C, --continue          resume interrupted downloads (like curl -C -)
       --retry N           retry failed downloads up to N times (default 0)
@@ -96,6 +97,9 @@ func run(args []string) error {
 		default:
 			positional = append(positional, a)
 		}
+	}
+	if len(positional) > 0 && positional[0] == "help" {
+		return errHelp
 	}
 	if len(positional) < 2 {
 		return errors.New("missing arguments\n" + usage)

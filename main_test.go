@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
 	"math/rand"
 	"net/http"
@@ -676,5 +677,16 @@ func TestResumeCodeloadExtraction(t *testing.T) {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Fatalf("work file %s should be gone, stat err = %v", p, err)
 		}
+	}
+}
+
+func TestHelpForms(t *testing.T) {
+	for _, args := range [][]string{{"-h"}, {"--help"}, {"help"}} {
+		if err := run(args); !errors.Is(err, errHelp) {
+			t.Errorf("run(%q) = %v, want errHelp", args, err)
+		}
+	}
+	if !strings.Contains(usage, "-h, --help") {
+		t.Error("usage should mention -h, --help")
 	}
 }

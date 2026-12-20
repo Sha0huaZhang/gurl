@@ -9,7 +9,7 @@ gurl raw OWNER/REPO/BRANCH/path/to/file [dest]
 gurl codeload [-r] OWNER/REPO/BRANCH[/path/to/file|dir] [dest]
 ```
 
-`dest` 省略时默认是当前目录 `.`。
+`dest` 省略时默认是当前目录 `.`。`gurl help`、`gurl -h`、`gurl --help` 均可查看用法。
 
 选项：
 
