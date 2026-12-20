@@ -75,6 +75,10 @@ gurl raw --skip-ssl -y owner/repo/main/a.txt out/
 # 下载 release 附件（默认 latest，也可指定 tag）
 gurl release Sha0huaZhang/gurl/gurl.exe out/
 gurl release Sha0huaZhang/gurl/v0.1.0/gurl-linux-amd64 out/
+
+# 只看计划不下载 / 静默
+gurl --dry-run codeload -r github/gitignore/main/Global out/
+gurl -s raw octocat/Hello-World/master/README out/
 ```
 
 ### 目标路径规则

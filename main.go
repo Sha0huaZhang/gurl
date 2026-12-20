@@ -36,16 +36,19 @@ dest defaults to . (current directory).
       --proxy URL         use HTTP/SOCKS5 proxy (http://, https://, socks5://)
       --skip-ssl          skip TLS certificate verification (insecure)
       --allow-downgrade   allow HTTPS to HTTP redirects (insecure)
+  -s, --silent            suppress informational output
+      --dry-run           print what would be downloaded without doing it
   -y, --yes               answer yes to prompts (e.g. --skip-ssl non-interactively)
       --sha256 HEX        verify the downloaded file's SHA-256
 `
 
 var (
-	errHelp         = errors.New("help requested")
-	rawBaseURL      = "https://raw.githubusercontent.com"
-	codeloadBaseURL = "https://codeload.github.com"
-	releaseBaseURL  = "https://github.com"
-	sleep           = time.Sleep
+	errHelp                   = errors.New("help requested")
+	rawBaseURL                = "https://raw.githubusercontent.com"
+	codeloadBaseURL           = "https://codeload.github.com"
+	releaseBaseURL            = "https://github.com"
+	stdout          io.Writer = os.Stdout
+	sleep                     = time.Sleep
 )
 
 func main() {
@@ -64,6 +67,8 @@ func run(args []string) error {
 	resume := false
 	skipSSL := false
 	allowDowngrade := false
+	silent := false
+	dryRun := false
 	assumeYes := false
 	var proxyURL *url.URL
 	var sha256Sum string
@@ -85,6 +90,10 @@ func run(args []string) error {
 			skipSSL = true
 		case a == "--allow-downgrade":
 			allowDowngrade = true
+		case a == "-s" || a == "--silent":
+			silent = true
+		case a == "--dry-run":
+			dryRun = true
 		case a == "-y" || a == "--yes":
 			assumeYes = true
 		case a == "-h" || a == "--help":
@@ -164,7 +173,7 @@ func run(args []string) error {
 		return errors.New("--sha256 cannot be used with -r")
 	}
 
-	if skipSSL {
+	if skipSSL && !dryRun {
 		if err := confirmSkipSSL(assumeYes); err != nil {
 			return err
 		}
@@ -174,6 +183,8 @@ func run(args []string) error {
 		retry:  retry,
 		resume: resume,
 		sha256: sha256Sum,
+		silent: silent,
+		dryRun: dryRun,
 		client: buildHTTPClient(proxyURL, skipSSL, allowDowngrade),
 	}
 	switch cmd {
@@ -377,7 +388,16 @@ type downloadOptions struct {
 	retry  retryConfig
 	resume bool
 	sha256 string
+	silent bool
+	dryRun bool
 	client *http.Client
+}
+
+func (o downloadOptions) logf(format string, args ...any) {
+	if o.silent {
+		return
+	}
+	fmt.Fprintf(stdout, format+"\n", args...)
 }
 
 type statusError struct {
@@ -497,6 +517,18 @@ func verifySHA256File(path, expected string) error {
 }
 
 func downloadDirectFile(link, out string, opts downloadOptions) error {
+	if opts.dryRun {
+		opts.logf("GET %s", link)
+		if opts.resume {
+			opts.logf("RESUME %s.part", out)
+		}
+		opts.logf("SAVE %s", out)
+		if opts.sha256 != "" {
+			opts.logf("VERIFY SHA256 %s", opts.sha256)
+		}
+		return nil
+	}
+
 	client := clientFor(opts.client)
 	if opts.resume {
 		if err := downloadWithResume(client, link, out, 0o644, opts.retry); err != nil {
@@ -514,7 +546,11 @@ func downloadDirectFile(link, out string, opts downloadOptions) error {
 			return err
 		}
 	}
-	return verifySHA256File(out, opts.sha256)
+	if err := verifySHA256File(out, opts.sha256); err != nil {
+		return err
+	}
+	opts.logf("saved %s", out)
+	return nil
 }
 
 func downloadRaw(spec, dest string, opts downloadOptions) error {
@@ -563,6 +599,24 @@ func downloadFromCodeload(spec, dest string, recursive bool, opts downloadOption
 		return downloadDirectFile(link, out, opts)
 	}
 
+	if opts.dryRun {
+		opts.logf("GET %s", link)
+		if opts.resume {
+			opts.logf("ARCHIVE %s (resume)", codeloadWorkPath(dest, target, owner, repo, branch))
+		}
+		if target == "" {
+			opts.logf("EXTRACT whole branch (recursive) -> %s", dest)
+		} else if recursive {
+			opts.logf("EXTRACT %s/ (recursive) -> %s", target, filepath.Join(dest, path.Base(target)))
+		} else {
+			opts.logf("EXTRACT %s -> %s", target, resolveDest(dest, path.Base(target)))
+		}
+		if opts.sha256 != "" {
+			opts.logf("VERIFY SHA256 %s", opts.sha256)
+		}
+		return nil
+	}
+
 	if opts.resume {
 		archivePath := codeloadWorkPath(dest, target, owner, repo, branch)
 		if err := downloadWithResume(client, link, archivePath, 0o644, opts.retry); err != nil {
@@ -603,7 +657,14 @@ func downloadFromCodeload(spec, dest string, recursive bool, opts downloadOption
 	}
 	if opts.sha256 != "" {
 		out := resolveDest(dest, path.Base(target))
-		return verifySHA256File(out, opts.sha256)
+		if err := verifySHA256File(out, opts.sha256); err != nil {
+			return err
+		}
+	}
+	if target == "" {
+		opts.logf("extracted %s", dest)
+	} else {
+		opts.logf("saved %s", resolveDest(dest, path.Base(target)))
 	}
 	return nil
 }

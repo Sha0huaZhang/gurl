@@ -75,6 +75,10 @@ gurl raw --skip-ssl -y owner/repo/main/a.txt out/
 # Download a release asset (latest by default, or a specific tag)
 gurl release Sha0huaZhang/gurl/gurl.exe out/
 gurl release Sha0huaZhang/gurl/v0.1.0/gurl-linux-amd64 out/
+
+# Show the plan without downloading / silent mode
+gurl --dry-run codeload -r github/gitignore/main/Global out/
+gurl -s raw octocat/Hello-World/master/README out/
 ```
 
 ### Destination rules

@@ -688,7 +688,7 @@ func TestHelpForms(t *testing.T) {
 			t.Errorf("run(%q) = %v, want errHelp", args, err)
 		}
 	}
-	for _, flag := range []string{"gurl release", "-h, --help", "--proxy", "--skip-ssl", "--allow-downgrade", "-y, --yes", "--sha256"} {
+	for _, flag := range []string{"gurl release", "-h, --help", "--proxy", "--skip-ssl", "--allow-downgrade", "-s, --silent", "--dry-run", "-y, --yes", "--sha256"} {
 		if !strings.Contains(usage, flag) {
 			t.Errorf("usage should mention %s", flag)
 		}
@@ -1130,5 +1130,121 @@ func TestCheckRedirectRejectsUnsupportedScheme(t *testing.T) {
 	if _, err := client.Get(srv.URL); err == nil ||
 		!strings.Contains(err.Error(), "unsupported scheme") {
 		t.Fatalf("err = %v, want unsupported scheme error", err)
+	}
+}
+
+func captureStdout(t *testing.T, fn func() error) (string, error) {
+	t.Helper()
+	orig := stdout
+	var buf bytes.Buffer
+	stdout = &buf
+	defer func() { stdout = orig }()
+	err := fn()
+	return buf.String(), err
+}
+
+func TestDryRunRaw(t *testing.T) {
+	origRaw := rawBaseURL
+	rawBaseURL = "http://raw.example.invalid"
+	defer func() { rawBaseURL = origRaw }()
+
+	out := filepath.Join(t.TempDir(), "a.txt")
+	output, err := captureStdout(t, func() error {
+		return run([]string{"raw", "--dry-run", "owner/repo/main/a.txt", out})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, "GET http://raw.example.invalid/owner/repo/main/a.txt") {
+		t.Fatalf("missing GET line in output: %q", output)
+	}
+	if !strings.Contains(output, "SAVE "+out) {
+		t.Fatalf("missing SAVE line in output: %q", output)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("dry-run should not create file, stat err = %v", err)
+	}
+}
+
+func TestDryRunCodeload(t *testing.T) {
+	out := t.TempDir()
+	output, err := captureStdout(t, func() error {
+		return run([]string{"codeload", "--dry-run", "-r", "owner/repo/main/dir", out + string(os.PathSeparator)})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, "GET https://codeload.github.com/owner/repo/tar.gz/refs/heads/main") {
+		t.Fatalf("missing GET line in output: %q", output)
+	}
+	if !strings.Contains(output, "EXTRACT dir/ (recursive) -> "+filepath.Join(out, "dir")) {
+		t.Fatalf("missing EXTRACT line in output: %q", output)
+	}
+	if _, err := os.Stat(filepath.Join(out, "dir")); !os.IsNotExist(err) {
+		t.Fatalf("dry-run should not create directory, stat err = %v", err)
+	}
+}
+
+func TestSilentSuppressesOutput(t *testing.T) {
+	payload := []byte("hi")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(payload)
+	}))
+	defer srv.Close()
+	orig := rawBaseURL
+	rawBaseURL = srv.URL
+	defer func() { rawBaseURL = orig }()
+
+	out := filepath.Join(t.TempDir(), "a.txt")
+	output, err := captureStdout(t, func() error {
+		return run([]string{"raw", "-s", "owner/repo/main/a.txt", out})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output != "" {
+		t.Fatalf("silent output = %q, want empty", output)
+	}
+	if _, err := os.Stat(out); err != nil {
+		t.Fatal(err)
+	}
+
+	out2 := filepath.Join(t.TempDir(), "a.txt")
+	output, err = captureStdout(t, func() error {
+		return run([]string{"raw", "owner/repo/main/a.txt", out2})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, "saved "+out2) {
+		t.Fatalf("output = %q, want saved line", output)
+	}
+}
+
+func TestDryRunSkipSSLNoPrompt(t *testing.T) {
+	origPrompt := promptConfirm
+	called := false
+	promptConfirm = func(string) (string, error) {
+		called = true
+		return "", nil
+	}
+	defer func() { promptConfirm = origPrompt }()
+
+	origRaw := rawBaseURL
+	rawBaseURL = "http://raw.example.invalid"
+	defer func() { rawBaseURL = origRaw }()
+
+	out := filepath.Join(t.TempDir(), "a.txt")
+	output, err := captureStdout(t, func() error {
+		return run([]string{"raw", "--dry-run", "--skip-ssl", "owner/repo/main/a.txt", out})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if called {
+		t.Fatal("dry-run should not prompt for --skip-ssl")
+	}
+	if !strings.Contains(output, "GET ") {
+		t.Fatalf("output = %q, want GET line", output)
 	}
 }
