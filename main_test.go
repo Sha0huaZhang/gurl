@@ -688,7 +688,7 @@ func TestHelpForms(t *testing.T) {
 			t.Errorf("run(%q) = %v, want errHelp", args, err)
 		}
 	}
-	for _, flag := range []string{"-h, --help", "--proxy", "--skip-ssl", "-y, --yes", "--sha256"} {
+	for _, flag := range []string{"gurl release", "-h, --help", "--proxy", "--skip-ssl", "-y, --yes", "--sha256"} {
 		if !strings.Contains(usage, flag) {
 			t.Errorf("usage should mention %s", flag)
 		}
@@ -900,6 +900,134 @@ func TestCodeloadSHA256(t *testing.T) {
 func TestRunSHA256WithRecursiveRejected(t *testing.T) {
 	err := run([]string{"codeload", "-r", "--sha256", strings.Repeat("a", 64), "owner/repo/main/dir"})
 	if err == nil || !strings.Contains(err.Error(), "--sha256 cannot be used with -r") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestReleaseURL(t *testing.T) {
+	cases := []struct {
+		owner, repo, tag, asset string
+		want                    string
+	}{
+		{"o", "r", "latest", "gurl.exe", "https://github.com/o/r/releases/latest/download/gurl.exe"},
+		{"o", "r", "v0.1.0", "gurl-linux-amd64", "https://github.com/o/r/releases/download/v0.1.0/gurl-linux-amd64"},
+		{"o", "r", "release/1.0", "my asset.zip", "https://github.com/o/r/releases/download/release/1.0/my%20asset.zip"},
+	}
+	for _, c := range cases {
+		if got := releaseURL(c.owner, c.repo, c.tag, c.asset); got != c.want {
+			t.Errorf("releaseURL(%q,%q,%q,%q) = %q, want %q", c.owner, c.repo, c.tag, c.asset, got, c.want)
+		}
+	}
+}
+
+func TestParseReleaseSpec(t *testing.T) {
+	cases := []struct {
+		spec                    string
+		owner, repo, tag, asset string
+	}{
+		{"o/r/a.txt", "o", "r", "latest", "a.txt"},
+		{"o/r/v1/a.txt", "o", "r", "v1", "a.txt"},
+		{"o/r/release/1.0/a.txt", "o", "r", "release/1.0", "a.txt"},
+	}
+	for _, c := range cases {
+		owner, repo, tag, asset, err := parseReleaseSpec(c.spec)
+		if err != nil {
+			t.Errorf("parseReleaseSpec(%q): %v", c.spec, err)
+			continue
+		}
+		if owner != c.owner || repo != c.repo || tag != c.tag || asset != c.asset {
+			t.Errorf("parseReleaseSpec(%q) = %q,%q,%q,%q", c.spec, owner, repo, tag, asset)
+		}
+	}
+	for _, spec := range []string{"", "o/r", "o//r/a"} {
+		if _, _, _, _, err := parseReleaseSpec(spec); err == nil {
+			t.Errorf("parseReleaseSpec(%q) succeeded, want error", spec)
+		}
+	}
+}
+
+func TestDownloadRelease(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/o/r/releases/latest/download/my%20asset.bin":
+			io.WriteString(w, "latest bytes")
+		case "/o/r/releases/download/v1/a.txt":
+			io.WriteString(w, "v1")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	orig := releaseBaseURL
+	releaseBaseURL = srv.URL
+	defer func() { releaseBaseURL = orig }()
+
+	out := t.TempDir()
+	if err := downloadRelease("o/r/my asset.bin", out, downloadOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(out, "my asset.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "latest bytes" {
+		t.Fatalf("got %q", data)
+	}
+
+	custom := filepath.Join(out, "custom.txt")
+	if err := downloadRelease("o/r/v1/a.txt", custom, downloadOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(custom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "v1" {
+		t.Fatalf("got %q", data)
+	}
+}
+
+func TestReleaseRedirectResume(t *testing.T) {
+	payload := testPayload(400 * 1024)
+	var starts []int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/o/r/releases/download/v1/big.bin":
+			http.Redirect(w, r, "/assets/big.bin", http.StatusFound)
+		case "/assets/big.bin":
+			serveRange(w, r, payload, &starts)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	orig := releaseBaseURL
+	releaseBaseURL = srv.URL
+	defer func() { releaseBaseURL = orig }()
+
+	out := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(out+".part", payload[:300*1024], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := downloadRelease("o/r/v1/big.bin", out, downloadOptions{resume: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("resumed file does not match payload")
+	}
+	wantStart := int64(300*1024) - resumeOverlap
+	if len(starts) != 1 || starts[0] != wantStart {
+		t.Fatalf("range starts = %v, want [%d]", starts, wantStart)
+	}
+}
+
+func TestRunReleaseRecursiveRejected(t *testing.T) {
+	err := run([]string{"release", "-r", "o/r/a.txt"})
+	if err == nil || !strings.Contains(err.Error(), "-r is only supported by codeload") {
 		t.Fatalf("err = %v", err)
 	}
 }

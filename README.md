@@ -9,6 +9,7 @@ A small tool for downloading files from GitHub via `raw.githubusercontent.com` o
 ```text
 gurl raw OWNER/REPO/BRANCH/path/to/file [dest]
 gurl codeload [-r] OWNER/REPO/BRANCH[/path/to/file|dir] [dest]
+gurl release OWNER/REPO[/TAG]/ASSET [dest]
 ```
 
 `dest` defaults to `.` (the current directory). `gurl help`, `gurl -h`, and `gurl --help` all show usage.
@@ -32,6 +33,10 @@ Options:
   - Path is a file: save that file.
   - Path is a directory: error by default; add `-r/--recursive` to extract it recursively.
   - No path (branch only): save the whole archive `REPO-BRANCH.tar.gz`; with `-r`, extract the whole branch into `dest`.
+- `release`: download a release asset from `github.com/OWNER/REPO/releases/...`.
+  - `OWNER/REPO/ASSET` or `OWNER/REPO/latest/ASSET` -> `releases/latest/download/ASSET`
+  - `OWNER/REPO/TAG/ASSET` -> `releases/download/TAG/ASSET` (TAG may contain `/`; the last segment is always the asset name)
+  - The asset name must match exactly; `-C`, `--retry`, `--proxy`, `--skip-ssl`, `--sha256` and the other options all apply
 
 ### Examples
 
@@ -64,6 +69,10 @@ gurl raw -C owner/repo/main/big.bin out/
 # Verify SHA-256, use a proxy, skip certificate verification (prompt or -y)
 gurl raw --sha256 <64-hex> --proxy http://127.0.0.1:8080 owner/repo/main/a.txt out/
 gurl raw --skip-ssl -y owner/repo/main/a.txt out/
+
+# Download a release asset (latest by default, or a specific tag)
+gurl release Sha0huaZhang/gurl/gurl.exe out/
+gurl release Sha0huaZhang/gurl/v0.1.0/gurl-linux-amd64 out/
 ```
 
 ### Destination rules

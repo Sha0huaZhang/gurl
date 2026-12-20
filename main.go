@@ -25,6 +25,7 @@ const userAgent = "gurl/0.1"
 const usage = `usage:
   gurl raw OWNER/REPO/BRANCH/path/to/file [dest]
   gurl codeload [-r] OWNER/REPO/BRANCH[/path/to/file|dir] [dest]
+  gurl release OWNER/REPO[/TAG]/ASSET [dest]
 
 dest defaults to . (current directory).
   -h, --help              show this help (also: gurl help)
@@ -42,6 +43,7 @@ var (
 	errHelp         = errors.New("help requested")
 	rawBaseURL      = "https://raw.githubusercontent.com"
 	codeloadBaseURL = "https://codeload.github.com"
+	releaseBaseURL  = "https://github.com"
 	sleep           = time.Sleep
 )
 
@@ -148,10 +150,10 @@ func run(args []string) error {
 	if len(positional) == 3 {
 		dest = positional[2]
 	}
-	if cmd != "raw" && cmd != "codeload" {
+	if cmd != "raw" && cmd != "codeload" && cmd != "release" {
 		return fmt.Errorf("unknown subcommand %q\n%s", cmd, usage)
 	}
-	if cmd == "raw" && recursive {
+	if cmd != "codeload" && recursive {
 		return errors.New("-r is only supported by codeload")
 	}
 	if cmd == "codeload" && recursive && sha256Sum != "" {
@@ -170,10 +172,14 @@ func run(args []string) error {
 		sha256: sha256Sum,
 		client: buildHTTPClient(proxyURL, skipSSL),
 	}
-	if cmd == "raw" {
+	switch cmd {
+	case "raw":
 		return downloadRaw(spec, dest, opts)
+	case "codeload":
+		return downloadFromCodeload(spec, dest, recursive, opts)
+	default:
+		return downloadRelease(spec, dest, opts)
 	}
-	return downloadFromCodeload(spec, dest, recursive, opts)
 }
 
 func flagValue(args []string, i int, name string) (string, int, error) {
@@ -309,6 +315,37 @@ func codeloadArchiveURL(owner, repo, branch string) string {
 		"/tar.gz/refs/heads/" + url.PathEscape(branch)
 }
 
+func releaseURL(owner, repo, tag, asset string) string {
+	parts := []string{url.PathEscape(owner), url.PathEscape(repo), "releases"}
+	if tag == "latest" {
+		parts = append(parts, "latest", "download", url.PathEscape(asset))
+	} else {
+		parts = append(parts, "download")
+		for _, seg := range strings.Split(tag, "/") {
+			parts = append(parts, url.PathEscape(seg))
+		}
+		parts = append(parts, url.PathEscape(asset))
+	}
+	return releaseBaseURL + "/" + strings.Join(parts, "/")
+}
+
+func parseReleaseSpec(spec string) (owner, repo, tag, asset string, err error) {
+	parts, err := splitSpec(spec)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	if len(parts) < 3 {
+		return "", "", "", "", errors.New("release expects OWNER/REPO[/TAG]/ASSET")
+	}
+	owner, repo = parts[0], parts[1]
+	asset = parts[len(parts)-1]
+	tag = "latest"
+	if len(parts) > 3 {
+		tag = strings.Join(parts[2:len(parts)-1], "/")
+	}
+	return owner, repo, tag, asset, nil
+}
+
 type retryConfig struct {
 	retries int
 	delay   time.Duration
@@ -437,6 +474,27 @@ func verifySHA256File(path, expected string) error {
 	return nil
 }
 
+func downloadDirectFile(link, out string, opts downloadOptions) error {
+	client := clientFor(opts.client)
+	if opts.resume {
+		if err := downloadWithResume(client, link, out, 0o644, opts.retry); err != nil {
+			return err
+		}
+	} else {
+		if err := withRetry(opts.retry, func() error {
+			resp, err := get(client, link)
+			if err != nil {
+				return err
+			}
+			defer resp.Body.Close()
+			return writeFile(resp.Body, out, 0o644)
+		}); err != nil {
+			return err
+		}
+	}
+	return verifySHA256File(out, opts.sha256)
+}
+
 func downloadRaw(spec, dest string, opts downloadOptions) error {
 	parts, err := splitSpec(spec)
 	if err != nil {
@@ -448,26 +506,16 @@ func downloadRaw(spec, dest string, opts downloadOptions) error {
 
 	name := parts[len(parts)-1]
 	out := resolveDest(dest, name)
-	link := rawURL(parts)
-	client := clientFor(opts.client)
+	return downloadDirectFile(rawURL(parts), out, opts)
+}
 
-	var downloadErr error
-	if opts.resume {
-		downloadErr = downloadWithResume(client, link, out, 0o644, opts.retry)
-	} else {
-		downloadErr = withRetry(opts.retry, func() error {
-			resp, err := get(client, link)
-			if err != nil {
-				return err
-			}
-			defer resp.Body.Close()
-			return writeFile(resp.Body, out, 0o644)
-		})
+func downloadRelease(spec, dest string, opts downloadOptions) error {
+	owner, repo, tag, asset, err := parseReleaseSpec(spec)
+	if err != nil {
+		return err
 	}
-	if downloadErr != nil {
-		return downloadErr
-	}
-	return verifySHA256File(out, opts.sha256)
+	out := resolveDest(dest, asset)
+	return downloadDirectFile(releaseURL(owner, repo, tag, asset), out, opts)
 }
 
 func downloadFromCodeload(spec, dest string, recursive bool, opts downloadOptions) error {
@@ -490,23 +538,7 @@ func downloadFromCodeload(spec, dest string, recursive bool, opts downloadOption
 	// No path given: download the whole archive unless -r asks to unpack it.
 	if target == "" && !recursive {
 		out := resolveDest(dest, repo+"-"+branch+".tar.gz")
-		var downloadErr error
-		if opts.resume {
-			downloadErr = downloadWithResume(client, link, out, 0o644, opts.retry)
-		} else {
-			downloadErr = withRetry(opts.retry, func() error {
-				resp, err := get(client, link)
-				if err != nil {
-					return err
-				}
-				defer resp.Body.Close()
-				return writeFile(resp.Body, out, 0o644)
-			})
-		}
-		if downloadErr != nil {
-			return downloadErr
-		}
-		return verifySHA256File(out, opts.sha256)
+		return downloadDirectFile(link, out, opts)
 	}
 
 	if opts.resume {

@@ -9,6 +9,7 @@
 ```text
 gurl raw OWNER/REPO/BRANCH/path/to/file [dest]
 gurl codeload [-r] OWNER/REPO/BRANCH[/path/to/file|dir] [dest]
+gurl release OWNER/REPO[/TAG]/ASSET [dest]
 ```
 
 `dest` 省略时默认是当前目录 `.`。`gurl help`、`gurl -h`、`gurl --help` 均可查看用法。
@@ -32,6 +33,10 @@ gurl codeload [-r] OWNER/REPO/BRANCH[/path/to/file|dir] [dest]
   - 路径是文件：保存该文件。
   - 路径是目录：默认报错，加 `-r/--recursive` 才递归解出该目录。
   - 不写路径（只写到分支）：保存整个归档 `REPO-BRANCH.tar.gz`；加 `-r` 则把整个分支解压到 `dest`。
+- `release`：从 `github.com/OWNER/REPO/releases/...` 下载 release 附件。
+  - `OWNER/REPO/ASSET` 或 `OWNER/REPO/latest/ASSET` → `releases/latest/download/ASSET`
+  - `OWNER/REPO/TAG/ASSET` → `releases/download/TAG/ASSET`（TAG 可以包含 `/`，最后一段固定是附件名）
+  - 附件名需写准确；`-C`、`--retry`、`--proxy`、`--skip-ssl`、`--sha256` 等选项全部通用
 
 ### 示例
 
@@ -64,6 +69,10 @@ gurl raw -C owner/repo/main/big.bin out/
 # 校验 SHA-256、走代理、跳过证书校验（需要确认或 -y）
 gurl raw --sha256 <64位hex> --proxy http://127.0.0.1:8080 owner/repo/main/a.txt out/
 gurl raw --skip-ssl -y owner/repo/main/a.txt out/
+
+# 下载 release 附件（默认 latest，也可指定 tag）
+gurl release Sha0huaZhang/gurl/gurl.exe out/
+gurl release Sha0huaZhang/gurl/v0.1.0/gurl-linux-amd64 out/
 ```
 
 ### 目标路径规则
