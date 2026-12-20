@@ -688,7 +688,7 @@ func TestHelpForms(t *testing.T) {
 			t.Errorf("run(%q) = %v, want errHelp", args, err)
 		}
 	}
-	for _, flag := range []string{"gurl release", "-h, --help", "--proxy", "--skip-ssl", "-y, --yes", "--sha256"} {
+	for _, flag := range []string{"gurl release", "-h, --help", "--proxy", "--skip-ssl", "--allow-downgrade", "-y, --yes", "--sha256"} {
 		if !strings.Contains(usage, flag) {
 			t.Errorf("usage should mention %s", flag)
 		}
@@ -737,7 +737,7 @@ func TestBuildHTTPClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := buildHTTPClient(proxy, true)
+	client := buildHTTPClient(proxy, true, false)
 	transport, ok := client.Transport.(*http.Transport)
 	if !ok {
 		t.Fatal("transport is not *http.Transport")
@@ -757,7 +757,7 @@ func TestBuildHTTPClient(t *testing.T) {
 		t.Fatalf("proxy = %v, want %v", got, proxy)
 	}
 
-	plain := buildHTTPClient(nil, false)
+	plain := buildHTTPClient(nil, false, false)
 	plainTransport := plain.Transport.(*http.Transport)
 	if plainTransport.TLSClientConfig != nil && plainTransport.TLSClientConfig.InsecureSkipVerify {
 		t.Fatal("InsecureSkipVerify should be false by default")
@@ -1044,7 +1044,7 @@ func TestCheckRedirectRejectsHTTPSDowngrade(t *testing.T) {
 	}))
 	defer tlsSrv.Close()
 
-	client := buildHTTPClient(nil, true)
+	client := buildHTTPClient(nil, true, false)
 	if _, err := client.Get(tlsSrv.URL); err == nil ||
 		!strings.Contains(err.Error(), "refusing redirect from https to http") {
 		t.Fatalf("err = %v, want https downgrade refusal", err)
@@ -1064,7 +1064,7 @@ func TestCheckRedirectAllowsHTTPS(t *testing.T) {
 	}))
 	defer tlsSrv.Close()
 
-	client := buildHTTPClient(nil, true)
+	client := buildHTTPClient(nil, true, false)
 	resp, err := client.Get(tlsSrv.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -1086,9 +1086,49 @@ func TestCheckRedirectLimit(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := buildHTTPClient(nil, false)
+	client := buildHTTPClient(nil, false, false)
 	if _, err := client.Get(srv.URL); err == nil ||
 		!strings.Contains(err.Error(), "stopped after 10 redirects") {
 		t.Fatalf("err = %v, want redirect limit error", err)
+	}
+}
+
+func TestCheckRedirectAllowsDowngradeWithFlag(t *testing.T) {
+	hit := false
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = true
+		io.WriteString(w, "insecure")
+	}))
+	defer httpSrv.Close()
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, httpSrv.URL+"/downgrade", http.StatusFound)
+	}))
+	defer tlsSrv.Close()
+
+	client := buildHTTPClient(nil, true, true)
+	resp, err := client.Get(tlsSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "insecure" || !hit {
+		t.Fatalf("data=%q hit=%v", data, hit)
+	}
+}
+
+func TestCheckRedirectRejectsUnsupportedScheme(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "ftp://example.com/file", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	client := buildHTTPClient(nil, false, true)
+	if _, err := client.Get(srv.URL); err == nil ||
+		!strings.Contains(err.Error(), "unsupported scheme") {
+		t.Fatalf("err = %v, want unsupported scheme error", err)
 	}
 }

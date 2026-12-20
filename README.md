@@ -25,10 +25,10 @@ Options:
 - `--retry-delay D`: delay before each retry, default `1s`; accepts plain seconds (`2`) or a Go duration such as `500ms` / `2s`.
 - `--proxy URL`: use a proxy; supports `http://`, `https://`, and `socks5://`, e.g. `--proxy http://127.0.0.1:8080`. Without it, proxy environment variables are used as usual.
 - `--skip-ssl`: skip TLS certificate verification (**insecure**, may allow man-in-the-middle attacks). Prints a warning and asks `Continue? [y/N]`; only `y`/`Y` proceeds, otherwise it aborts. In non-interactive runs, confirm explicitly with `-y/--yes`.
-- `-y`, `--yes`: pre-confirm prompts, e.g. `--skip-ssl -y` in scripts.
+- `--allow-downgrade`: allow HTTPS to HTTP redirects (**insecure**; refused by default).
 - `--sha256 HEX`: verify the SHA-256 of the downloaded file; on mismatch the file is deleted and an error is returned. Works for a `raw` file, a single extracted `codeload` file, or a whole `codeload` archive; not supported together with `-r` multi-file extraction. Also accepts a `sha256:<hex>` prefix (case-insensitive).
 
-Redirect policy: redirects are followed automatically (including the 302 from `release` downloads), up to 10 hops; HTTPS to HTTP downgrades and redirects to non-`http(s)` schemes are refused.
+Redirect policy: redirects are followed automatically (including the 302 from `release` downloads), up to 10 hops; HTTPS to HTTP downgrades are refused unless `--allow-downgrade` is given, and redirects to non-`http(s)` schemes are always refused.
 
 - `raw`: download a single file from `raw.githubusercontent.com`.
 - `codeload`: download the branch's `tar.gz` archive from `codeload.github.com` and stream out the requested path.

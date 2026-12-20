@@ -35,6 +35,7 @@ dest defaults to . (current directory).
       --retry-delay D     delay between retries, e.g. 2 or 500ms (default 1s)
       --proxy URL         use HTTP/SOCKS5 proxy (http://, https://, socks5://)
       --skip-ssl          skip TLS certificate verification (insecure)
+      --allow-downgrade   allow HTTPS to HTTP redirects (insecure)
   -y, --yes               answer yes to prompts (e.g. --skip-ssl non-interactively)
       --sha256 HEX        verify the downloaded file's SHA-256
 `
@@ -62,6 +63,7 @@ func run(args []string) error {
 	recursive := false
 	resume := false
 	skipSSL := false
+	allowDowngrade := false
 	assumeYes := false
 	var proxyURL *url.URL
 	var sha256Sum string
@@ -81,6 +83,8 @@ func run(args []string) error {
 			resume = true
 		case a == "--skip-ssl":
 			skipSSL = true
+		case a == "--allow-downgrade":
+			allowDowngrade = true
 		case a == "-y" || a == "--yes":
 			assumeYes = true
 		case a == "-h" || a == "--help":
@@ -170,7 +174,7 @@ func run(args []string) error {
 		retry:  retry,
 		resume: resume,
 		sha256: sha256Sum,
-		client: buildHTTPClient(proxyURL, skipSSL),
+		client: buildHTTPClient(proxyURL, skipSSL, allowDowngrade),
 	}
 	switch cmd {
 	case "raw":
@@ -240,7 +244,7 @@ func parseSHA256(value string) (string, error) {
 	return v, nil
 }
 
-func buildHTTPClient(proxyURL *url.URL, skipSSL bool) *http.Client {
+func buildHTTPClient(proxyURL *url.URL, skipSSL, allowDowngrade bool) *http.Client {
 	var transport *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
 		transport = base.Clone()
@@ -255,21 +259,23 @@ func buildHTTPClient(proxyURL *url.URL, skipSSL bool) *http.Client {
 	}
 	return &http.Client{
 		Transport:     transport,
-		CheckRedirect: checkRedirect,
+		CheckRedirect: checkRedirect(allowDowngrade),
 	}
 }
 
-func checkRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) >= 10 {
-		return errors.New("stopped after 10 redirects")
+func checkRedirect(allowDowngrade bool) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+			return fmt.Errorf("refusing redirect to unsupported scheme %q", req.URL.Scheme)
+		}
+		if !allowDowngrade && len(via) > 0 && via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return fmt.Errorf("refusing redirect from https to %s (use --allow-downgrade to permit)", req.URL.Scheme)
+		}
+		return nil
 	}
-	if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
-		return fmt.Errorf("refusing redirect to unsupported scheme %q", req.URL.Scheme)
-	}
-	if len(via) > 0 && via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
-		return fmt.Errorf("refusing redirect from https to %s", req.URL.Scheme)
-	}
-	return nil
 }
 
 var promptConfirm = func(prompt string) (string, error) {
