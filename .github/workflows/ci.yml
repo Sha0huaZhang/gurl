@@ -43,14 +43,19 @@ jobs:
         include:
           - goos: linux
             goarch: amd64
+            asset: gurl-linux-amd64
           - goos: linux
             goarch: arm64
+            asset: gurl-linux-arm64
           - goos: darwin
             goarch: amd64
+            asset: gurl-darwin-amd64
           - goos: darwin
             goarch: arm64
+            asset: gurl-darwin-arm64
           - goos: windows
             goarch: amd64
+            asset: gurl.exe
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -63,10 +68,8 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
         run: |
-          ext=""
-          if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
           mkdir -p dist
-          go build -trimpath -ldflags="-s -w" -o "dist/gurl-${GOOS}-${GOARCH}${ext}" .
+          go build -trimpath -ldflags="-s -w" -o "dist/${{ matrix.asset }}" .
       - uses: actions/upload-artifact@v4
         with:
           name: gurl-${{ matrix.goos }}-${{ matrix.goarch }}
