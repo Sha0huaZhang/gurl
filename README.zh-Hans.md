@@ -30,6 +30,8 @@ gurl release OWNER/REPO[/TAG]/ASSET [dest]
 
 重定向策略：默认自动跟随（包括 `release` 下载的 302），最多 10 次；默认拒绝 HTTPS 降级到 HTTP（可用 `--allow-downgrade` 放行），也拒绝非 `http(s)` 的跳转目标。
 
+进度显示：在终端且未加 `-s/--silent`、不是 `--dry-run` 时，下载过程会在 stderr 显示进度条，格式如 `[##########--------------------]  33% 1.2 MiB/s ETA 0:03`；有总长度时显示百分比、速度和剩余时间，codeload 流式归档没有 `Content-Length` 时显示已下载字节和速度。
+
 - `raw`：从 `raw.githubusercontent.com` 下载单个文件。
 - `codeload`：从 `codeload.github.com` 下载该分支的 `tar.gz` 归档，并流式取出指定文件。
   - 路径是文件：保存该文件。

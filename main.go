@@ -385,12 +385,13 @@ type retryConfig struct {
 }
 
 type downloadOptions struct {
-	retry  retryConfig
-	resume bool
-	sha256 string
-	silent bool
-	dryRun bool
-	client *http.Client
+	retry    retryConfig
+	resume   bool
+	sha256   string
+	silent   bool
+	dryRun   bool
+	progress bool
+	client   *http.Client
 }
 
 func (o downloadOptions) logf(format string, args ...any) {
@@ -531,7 +532,7 @@ func downloadDirectFile(link, out string, opts downloadOptions) error {
 
 	client := clientFor(opts.client)
 	if opts.resume {
-		if err := downloadWithResume(client, link, out, 0o644, opts.retry); err != nil {
+		if err := downloadWithResume(client, link, out, 0o644, opts); err != nil {
 			return err
 		}
 	} else {
@@ -541,7 +542,12 @@ func downloadDirectFile(link, out string, opts downloadOptions) error {
 				return err
 			}
 			defer resp.Body.Close()
-			return writeFile(resp.Body, out, 0o644)
+			body, progress := progressReader(resp.Body, opts, resp.ContentLength, 0)
+			err = writeFile(body, out, 0o644)
+			if progress != nil {
+				progress.Finish()
+			}
+			return err
 		}); err != nil {
 			return err
 		}
@@ -619,7 +625,7 @@ func downloadFromCodeload(spec, dest string, recursive bool, opts downloadOption
 
 	if opts.resume {
 		archivePath := codeloadWorkPath(dest, target, owner, repo, branch)
-		if err := downloadWithResume(client, link, archivePath, 0o644, opts.retry); err != nil {
+		if err := downloadWithResume(client, link, archivePath, 0o644, opts); err != nil {
 			return err
 		}
 		defer os.Remove(archivePath)
@@ -644,13 +650,21 @@ func downloadFromCodeload(spec, dest string, recursive bool, opts downloadOption
 			}
 			defer resp.Body.Close()
 
-			gz, err := gzip.NewReader(resp.Body)
+			body, progress := progressReader(resp.Body, opts, resp.ContentLength, 0)
+			gz, err := gzip.NewReader(body)
 			if err != nil {
+				if progress != nil {
+					progress.Finish()
+				}
 				return err
 			}
 			defer gz.Close()
 
-			return extractTarArchive(gz, owner, repo, branch, target, dest, recursive)
+			err = extractTarArchive(gz, owner, repo, branch, target, dest, recursive)
+			if progress != nil {
+				progress.Finish()
+			}
+			return err
 		}); err != nil {
 			return err
 		}
@@ -749,7 +763,7 @@ func parseContentRange(header string) (start, total *int64) {
 	return start, total
 }
 
-func downloadWithResume(client *http.Client, link, finalPath string, perm os.FileMode, retry retryConfig) error {
+func downloadWithResume(client *http.Client, link, finalPath string, perm os.FileMode, opts downloadOptions) error {
 	if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
 		return err
 	}
@@ -758,9 +772,9 @@ func downloadWithResume(client *http.Client, link, finalPath string, perm os.Fil
 	resets := 0
 	var lastErr error
 
-	for attempt := 0; attempt <= retry.retries; attempt++ {
-		if attempt > 0 && retry.delay > 0 {
-			sleep(retry.delay)
+	for attempt := 0; attempt <= opts.retry.retries; attempt++ {
+		if attempt > 0 && opts.retry.delay > 0 {
+			sleep(opts.retry.delay)
 		}
 		existing := int64(0)
 		if info, err := os.Stat(partial); err == nil && info.Size() > 0 {
@@ -816,7 +830,22 @@ func downloadWithResume(client *http.Client, link, finalPath string, perm os.Fil
 				break inner
 			}
 
-			err = writeResumeBody(partial, existing, resp, perm)
+			total := int64(0)
+			current := int64(0)
+			if resp.ContentLength >= 0 {
+				total = existing + resp.ContentLength
+				current = existing
+			} else if resp.StatusCode == http.StatusPartialContent {
+				if _, rangedTotal := parseContentRange(resp.Header.Get("Content-Range")); rangedTotal != nil {
+					total = *rangedTotal
+					current = existing
+				}
+			}
+			body, progress := progressReader(resp.Body, opts, total, current)
+			err = writeResumeBody(partial, existing, body, resp.ContentLength, perm)
+			if progress != nil {
+				progress.Finish()
+			}
 			resp.Body.Close()
 			if err != nil {
 				lastErr = err
@@ -828,14 +857,14 @@ func downloadWithResume(client *http.Client, link, finalPath string, perm os.Fil
 		if lastErr == nil {
 			lastErr = errors.New("download failed")
 		}
-		if attempt >= retry.retries || !isRetryable(lastErr) {
+		if attempt >= opts.retry.retries || !isRetryable(lastErr) {
 			return lastErr
 		}
 	}
 	return lastErr
 }
 
-func writeResumeBody(partial string, existing int64, resp *http.Response, perm os.FileMode) error {
+func writeResumeBody(partial string, existing int64, body io.Reader, contentLength int64, perm os.FileMode) error {
 	flags := os.O_CREATE | os.O_WRONLY
 	if existing > 0 {
 		flags |= os.O_APPEND
@@ -846,7 +875,7 @@ func writeResumeBody(partial string, existing int64, resp *http.Response, perm o
 	if err != nil {
 		return err
 	}
-	n, copyErr := io.Copy(file, resp.Body)
+	n, copyErr := io.Copy(file, body)
 	if copyErr == nil {
 		copyErr = file.Chmod(perm)
 	}
@@ -856,8 +885,8 @@ func writeResumeBody(partial string, existing int64, resp *http.Response, perm o
 	if copyErr != nil {
 		return copyErr
 	}
-	if resp.ContentLength >= 0 && n != resp.ContentLength {
-		return fmt.Errorf("short read: got %d bytes, want %d: %w", n, resp.ContentLength, io.ErrUnexpectedEOF)
+	if contentLength >= 0 && n != contentLength {
+		return fmt.Errorf("short read: got %d bytes, want %d: %w", n, contentLength, io.ErrUnexpectedEOF)
 	}
 	return nil
 }

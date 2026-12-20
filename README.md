@@ -30,6 +30,8 @@ Options:
 
 Redirect policy: redirects are followed automatically (including the 302 from `release` downloads), up to 10 hops; HTTPS to HTTP downgrades are refused unless `--allow-downgrade` is given, and redirects to non-`http(s)` schemes are always refused.
 
+Progress: on a terminal, unless `-s/--silent` or `--dry-run` is used, downloads show a progress bar on stderr such as `[##########--------------------]  33% 1.2 MiB/s ETA 0:03`; when the length is known it shows percentage, speed, and ETA, and for codeload streaming archives without `Content-Length` it shows downloaded bytes and speed.
+
 - `raw`: download a single file from `raw.githubusercontent.com`.
 - `codeload`: download the branch's `tar.gz` archive from `codeload.github.com` and stream out the requested path.
   - Path is a file: save that file.

@@ -1248,3 +1248,97 @@ func TestDryRunSkipSSLNoPrompt(t *testing.T) {
 		t.Fatalf("output = %q, want GET line", output)
 	}
 }
+
+func TestProgressKnownTotal(t *testing.T) {
+	var buf bytes.Buffer
+	start := time.Unix(0, 0)
+	now := start.Add(2 * time.Second)
+	p := newProgressWriter(&buf, 100, 0)
+	p.start = start
+	p.now = func() time.Time { return now }
+
+	p.Write(make([]byte, 50))
+	if !strings.Contains(buf.String(), "["+strings.Repeat("#", 15)+strings.Repeat("-", 15)+"]") {
+		t.Fatalf("missing 50%% bar: %q", buf.String())
+	}
+	if !strings.Contains(buf.String(), "50%") || !strings.Contains(buf.String(), "25 B/s") ||
+		!strings.Contains(buf.String(), "ETA 0:02") {
+		t.Fatalf("unexpected progress: %q", buf.String())
+	}
+
+	now = start.Add(4 * time.Second)
+	p.Write(make([]byte, 50))
+	p.Finish()
+	if !strings.Contains(buf.String(), "100%") || !strings.Contains(buf.String(), "ETA 0:00") {
+		t.Fatalf("unexpected final progress: %q", buf.String())
+	}
+	if !strings.HasSuffix(buf.String(), "\n") {
+		t.Fatalf("progress should end with newline: %q", buf.String())
+	}
+}
+
+func TestProgressUnknownTotal(t *testing.T) {
+	var buf bytes.Buffer
+	start := time.Unix(0, 0)
+	now := start.Add(time.Second)
+	p := newProgressWriter(&buf, 0, 0)
+	p.start = start
+	p.now = func() time.Time { return now }
+
+	p.Write(make([]byte, 2048))
+	p.Finish()
+	out := buf.String()
+	if !strings.Contains(out, "downloading... 2.0 KiB 2.0 KiB/s") {
+		t.Fatalf("unexpected progress: %q", out)
+	}
+}
+
+func TestFormatProgressHelpers(t *testing.T) {
+	byteCases := map[int64]string{
+		0:           "0 B",
+		1024:        "1.0 KiB",
+		1536:        "1.5 KiB",
+		1024 * 1024: "1.0 MiB",
+	}
+	for in, want := range byteCases {
+		if got := formatBytes(in); got != want {
+			t.Errorf("formatBytes(%d) = %q, want %q", in, got, want)
+		}
+	}
+	etaCases := map[time.Duration]string{
+		0:                  "0:00",
+		3 * time.Second:    "0:03",
+		65 * time.Second:   "1:05",
+		3661 * time.Second: "1:01:01",
+	}
+	for in, want := range etaCases {
+		if got := formatETA(in); got != want {
+			t.Errorf("formatETA(%v) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDownloadProgressOutput(t *testing.T) {
+	payload := bytes.Repeat([]byte("x"), 4096)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.Write(payload)
+	}))
+	defer srv.Close()
+	origRaw := rawBaseURL
+	rawBaseURL = srv.URL
+	defer func() { rawBaseURL = origRaw }()
+	origOut := progressOutput
+	var buf bytes.Buffer
+	progressOutput = &buf
+	defer func() { progressOutput = origOut }()
+
+	out := filepath.Join(t.TempDir(), "a.txt")
+	if err := downloadRaw("owner/repo/main/a.txt", out, downloadOptions{progress: true}); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	if !strings.Contains(got, "#") || !strings.Contains(got, "100%") {
+		t.Fatalf("progress output = %q", got)
+	}
+}
