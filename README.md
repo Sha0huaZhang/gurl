@@ -1,106 +1,108 @@
 # gurl
 
-从 GitHub 下载文件的小工具，支持通过 `raw.githubusercontent.com` 或 `codeload.github.com` 下载，单一可执行文件，macOS / Linux / Windows 通用。
+A small tool for downloading files from GitHub via `raw.githubusercontent.com` or `codeload.github.com`. Single executable, works on macOS / Linux / Windows.
 
-## 用法
+**English** · [简体中文](./README.zh-Hans.md)
+
+## Usage
 
 ```text
 gurl raw OWNER/REPO/BRANCH/path/to/file [dest]
 gurl codeload [-r] OWNER/REPO/BRANCH[/path/to/file|dir] [dest]
 ```
 
-`dest` 省略时默认是当前目录 `.`。`gurl help`、`gurl -h`、`gurl --help` 均可查看用法。
+`dest` defaults to `.` (the current directory). `gurl help`, `gurl -h`, and `gurl --help` all show usage.
 
-选项：
+Options:
 
-- `-r`, `--recursive`：递归解出目录（仅 `codeload`）。
-- `-C`, `--continue`：断点续传（类似 `curl -C -`）。下载过程中先写到 `<目标>.part`，失败后重新执行同一条带 `-C` 的命令即可继续；成功后再改名为目标文件。
-  - 续传前会把 `.part` 末尾剪掉 256 KiB 再发 `Range`，避免上次中断留下的半块数据混进结果（同类处理参考了 Summerwave）。
-  - 会校验 `206` 的 `Content-Range` 起点；服务器不支持 Range 返回 `200` 或返回 `416` 时会丢弃残缺文件从头重下。
-  - `codeload` 解包文件/目录时，`-C` 会把归档下载到同目录临时文件 `.gurl-<repo>-<hash>.tar.gz`（中断后保留下 `.part`）再解压，成功后清理。
-- `--retry N`：失败后最多重试 `N` 次，默认 `0`（不重试）。只对网络错误和 HTTP 408/429/5xx 重试，404 等不重试。开启 `-C` 时重试也会接着 `.part` 续传。
-- `--retry-delay D`：每次重试前的等待时间，默认 `1s`；可写 `2`（秒）或 Go duration 如 `500ms`、`2s`。
-- `--proxy URL`：使用代理，支持 `http://`、`https://`、`socks5://` 前缀，例如 `--proxy http://127.0.0.1:8080`；不指定时沿用环境变量里的代理设置。
-- `--skip-ssl`：跳过 TLS 证书校验（**insecure**，可能导致中间人攻击）。使用时会打印警告并询问 `Continue? [y/N]`，只有 `y`/`Y` 才继续，否则中止；非交互环境需要配合 `-y/--yes` 明确确认。
-- `-y`, `--yes`：预先同意提示，例如在脚本里使用 `--skip-ssl -y`。
-- `--sha256 HEX`：下载完成后校验文件的 SHA-256，不匹配则删除文件并报错。适用于 `raw` 单文件、`codeload` 单文件或整包归档；与 `-r` 递归解出多个文件不兼容。也接受 `sha256:<hex>` 前缀写法（大小写不敏感）。
+- `-r`, `--recursive`: recursively extract a directory (`codeload` only).
+- `-C`, `--continue`: resume an interrupted download (like `curl -C -`). Writes to `<dest>.part` first; rerun the same command with `-C` to continue, and the file is renamed to the destination after success.
+  - Before resuming, the tail of the `.part` file is trimmed by 256 KiB before sending `Range`, so a half-written block from an interrupted run cannot corrupt the result (similar handling to Summerwave).
+  - Verifies the start offset in a `206` `Content-Range` response; if the server ignores Range with `200` or returns `416`, the partial file is discarded and the download restarts from zero.
+  - When `codeload` extracts a file or directory with `-C`, the archive is downloaded to a temporary file `.gurl-<repo>-<hash>.tar.gz` (leaving `.part` on interruption) and extracted, then cleaned up.
+- `--retry N`: retry failed downloads up to `N` times, default `0` (no retries). Only network errors and HTTP 408/429/5xx are retried; 404 etc. are not. With `-C`, retries continue from `.part`.
+- `--retry-delay D`: delay before each retry, default `1s`; accepts plain seconds (`2`) or a Go duration such as `500ms` / `2s`.
+- `--proxy URL`: use a proxy; supports `http://`, `https://`, and `socks5://`, e.g. `--proxy http://127.0.0.1:8080`. Without it, proxy environment variables are used as usual.
+- `--skip-ssl`: skip TLS certificate verification (**insecure**, may allow man-in-the-middle attacks). Prints a warning and asks `Continue? [y/N]`; only `y`/`Y` proceeds, otherwise it aborts. In non-interactive runs, confirm explicitly with `-y/--yes`.
+- `-y`, `--yes`: pre-confirm prompts, e.g. `--skip-ssl -y` in scripts.
+- `--sha256 HEX`: verify the SHA-256 of the downloaded file; on mismatch the file is deleted and an error is returned. Works for a `raw` file, a single extracted `codeload` file, or a whole `codeload` archive; not supported together with `-r` multi-file extraction. Also accepts a `sha256:<hex>` prefix (case-insensitive).
 
-- `raw`：从 `raw.githubusercontent.com` 下载单个文件。
-- `codeload`：从 `codeload.github.com` 下载该分支的 `tar.gz` 归档，并流式取出指定文件。
-  - 路径是文件：保存该文件。
-  - 路径是目录：默认报错，加 `-r/--recursive` 才递归解出该目录。
-  - 不写路径（只写到分支）：保存整个归档 `REPO-BRANCH.tar.gz`；加 `-r` 则把整个分支解压到 `dest`。
+- `raw`: download a single file from `raw.githubusercontent.com`.
+- `codeload`: download the branch's `tar.gz` archive from `codeload.github.com` and stream out the requested path.
+  - Path is a file: save that file.
+  - Path is a directory: error by default; add `-r/--recursive` to extract it recursively.
+  - No path (branch only): save the whole archive `REPO-BRANCH.tar.gz`; with `-r`, extract the whole branch into `dest`.
 
-### 示例
+### Examples
 
 ```bash
-# 下载单个文件到当前目录（保存为 README）
+# Download a file into the current directory (saved as README)
 gurl raw octocat/Hello-World/master/README
 
-# 下载并重命名
+# Download and rename
 gurl raw octocat/Hello-World/master/README ./output/README.txt
 
-# 通过 codeload 下载单个文件
+# Download a single file via codeload
 gurl codeload octocat/Hello-World/master/README out/
 
-# 递归下载目录（解到 out/Global/...）
+# Recursively download a directory (extracted to out/Global/...)
 gurl codeload -r github/gitignore/main/Global out/
 
-# 目录不加 -r 会报错
+# A directory without -r errors out
 gurl codeload github/gitignore/main/Global out/
 
-# 下载整分支归档 / 解压整分支
+# Download the whole branch archive / extract the whole branch
 gurl codeload octocat/Hello-World/master out/
 gurl codeload -r octocat/Hello-World/master out/
 
-# 失败重试 3 次，每次间隔 2 秒
+# Retry up to 3 times, 2 seconds apart
 gurl raw --retry 3 --retry-delay 2 octocat/Hello-World/master/README out/
 
-# 断点续传（中断后再执行同一条命令）
+# Resume an interrupted download (rerun the same command)
 gurl raw -C owner/repo/main/big.bin out/
 
-# 校验 SHA-256、走代理、跳过证书校验（需要确认或 -y）
-gurl raw --sha256 <64位hex> --proxy http://127.0.0.1:8080 owner/repo/main/a.txt out/
+# Verify SHA-256, use a proxy, skip certificate verification (prompt or -y)
+gurl raw --sha256 <64-hex> --proxy http://127.0.0.1:8080 owner/repo/main/a.txt out/
 gurl raw --skip-ssl -y owner/repo/main/a.txt out/
 ```
 
-### 目标路径规则
+### Destination rules
 
-- 省略，或为 `.`，或为已存在的目录，或以路径分隔符结尾：保存到该目录，文件名取 URL 路径最后一段。
-- 否则把 `dest` 当作完整文件路径；父目录不存在会自动创建。
+- Omitted, `.`, an existing directory, or a path ending with a separator: save into that directory using the last URL path segment as the filename.
+- Otherwise treat `dest` as the full file path; missing parent directories are created.
 
-所有下载都先写入同目录下的临时文件，成功后再重命名，避免失败时留下半成品。
+Downloads write to a temporary file in the same directory and rename on success, so failures do not leave half-written files behind.
 
 ## Windows
 
-在 PowerShell / cmd 里直接写 Windows 路径即可：
+In PowerShell / cmd, Windows paths work directly:
 
 ```powershell
 gurl raw owner/repo/main/a.txt C:\Users\HISNAME\Downloads\
 ```
 
-在 Git Bash 里反斜杠会被当成转义符，用单引号或 `/c/...`：
+In Git Bash, backslashes are treated as escapes; use quotes or `/c/...`:
 
 ```bash
 gurl raw owner/repo/main/a.txt 'C:\Users\HISNAME\Downloads\'
 gurl raw owner/repo/main/a.txt /c/Users/HISNAME/Downloads/
 ```
 
-交叉编译 Windows 可执行文件：
+Cross-compile for Windows:
 
 ```bash
 GOOS=windows GOARCH=amd64 go build -o gurl.exe .
 ```
 
-## 构建与测试
+## Build and test
 
 ```bash
 go build -o gurl .
 go test ./...
 ```
 
-## 限制
+## Limitations
 
-- 仅支持公开仓库，不支持私有仓库鉴权。
-- `codeload` 按 `OWNER/REPO/BRANCH/...` 解析，分支名中包含 `/` 时会被误判（`raw` 不受影响）。
-- 归档中的符号链接等非普通文件会被跳过并给出提示。
+- Public repositories only; private repository authentication is not supported.
+- `codeload` parses `OWNER/REPO/BRANCH/...`, so branch names containing `/` are mis-split (`raw` is unaffected).
+- Symlinks and other non-regular files in archives are skipped with a notice.
