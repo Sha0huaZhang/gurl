@@ -2,3 +2,15 @@
 *.go linguist-language=Go linguist-detectable=true
 *.md linguist-documentation
 LICENSE linguist-documentation
+
+# Normalize text files to LF in the repository and on every checkout, including Windows.
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF when checked out.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files.
+*.exe binary
+*.zip binary
+*.gz binary
