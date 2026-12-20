@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const userAgent = "gurl/0.1"
@@ -21,7 +24,9 @@ const usage = `usage:
   gurl codeload [-r] OWNER/REPO/BRANCH[/path/to/file|dir] [dest]
 
 dest defaults to . (current directory).
-  -r, --recursive  extract a directory recursively (codeload only)
+  -r, --recursive         extract a directory recursively (codeload only)
+      --retry N           retry failed downloads up to N times (default 0)
+      --retry-delay D     delay between retries, e.g. 2 or 500ms (default 1s)
 `
 
 var (
@@ -29,6 +34,7 @@ var (
 	rawBaseURL      = "https://raw.githubusercontent.com"
 	codeloadBaseURL = "https://codeload.github.com"
 	httpClient      = http.DefaultClient
+	sleep           = time.Sleep
 )
 
 func main() {
@@ -44,9 +50,11 @@ func main() {
 
 func run(args []string) error {
 	recursive := false
+	retry := retryConfig{delay: time.Second}
 	var positional []string
 	flagsDone := false
-	for _, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		switch {
 		case flagsDone:
 			positional = append(positional, a)
@@ -56,6 +64,28 @@ func run(args []string) error {
 			recursive = true
 		case a == "-h" || a == "--help":
 			return errHelp
+		case a == "--retry" || strings.HasPrefix(a, "--retry="):
+			value, next, err := flagValue(args, i, "--retry")
+			if err != nil {
+				return err
+			}
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 0 {
+				return fmt.Errorf("invalid --retry value %q", value)
+			}
+			retry.retries = n
+			i = next
+		case a == "--retry-delay" || strings.HasPrefix(a, "--retry-delay="):
+			value, next, err := flagValue(args, i, "--retry-delay")
+			if err != nil {
+				return err
+			}
+			d, err := parseDelay(value)
+			if err != nil {
+				return err
+			}
+			retry.delay = d
+			i = next
 		case strings.HasPrefix(a, "-"):
 			return fmt.Errorf("unknown flag %q", a)
 		default:
@@ -80,12 +110,43 @@ func run(args []string) error {
 		if recursive {
 			return errors.New("-r is only supported by codeload")
 		}
-		return downloadRaw(spec, dest)
+		return downloadRaw(spec, dest, retry)
 	case "codeload":
-		return downloadFromCodeload(spec, dest, recursive)
+		return downloadFromCodeload(spec, dest, recursive, retry)
 	default:
 		return fmt.Errorf("unknown subcommand %q\n%s", cmd, usage)
 	}
+}
+
+func flagValue(args []string, i int, name string) (string, int, error) {
+	a := args[i]
+	if strings.HasPrefix(a, name+"=") {
+		value := strings.TrimPrefix(a, name+"=")
+		if value == "" {
+			return "", i, fmt.Errorf("%s requires a value", name)
+		}
+		return value, i, nil
+	}
+	if i+1 >= len(args) {
+		return "", i, fmt.Errorf("%s requires a value", name)
+	}
+	return args[i+1], i + 1, nil
+}
+
+func parseDelay(s string) (time.Duration, error) {
+	if d, err := time.ParseDuration(s); err == nil {
+		if d < 0 {
+			return 0, fmt.Errorf("invalid --retry-delay value %q", s)
+		}
+		return d, nil
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil {
+		if f < 0 {
+			return 0, fmt.Errorf("invalid --retry-delay value %q", s)
+		}
+		return time.Duration(f * float64(time.Second)), nil
+	}
+	return 0, fmt.Errorf("invalid --retry-delay value %q", s)
 }
 
 func splitSpec(spec string) ([]string, error) {
@@ -115,6 +176,59 @@ func codeloadArchiveURL(owner, repo, branch string) string {
 		"/tar.gz/refs/heads/" + url.PathEscape(branch)
 }
 
+type retryConfig struct {
+	retries int
+	delay   time.Duration
+}
+
+type statusError struct {
+	url    string
+	code   int
+	status string
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("GET %s: %s", e.url, e.status)
+}
+
+func (e *statusError) Retryable() bool {
+	return e.code == http.StatusRequestTimeout || e.code == http.StatusTooManyRequests || e.code >= 500
+}
+
+func isRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var se *statusError
+	if errors.As(err, &se) {
+		return se.Retryable()
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	if errors.Is(err, gzip.ErrChecksum) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne)
+}
+
+func withRetry(cfg retryConfig, fn func() error) error {
+	var err error
+	for attempt := 0; ; attempt++ {
+		err = fn()
+		if err == nil {
+			return nil
+		}
+		if attempt >= cfg.retries || !isRetryable(err) {
+			return err
+		}
+		if cfg.delay > 0 {
+			sleep(cfg.delay)
+		}
+	}
+}
+
 func get(link string) (*http.Response, error) {
 	req, err := http.NewRequest(http.MethodGet, link, nil)
 	if err != nil {
@@ -127,12 +241,12 @@ func get(link string) (*http.Response, error) {
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("GET %s: %s", link, resp.Status)
+		return nil, &statusError{url: link, code: resp.StatusCode, status: resp.Status}
 	}
 	return resp, nil
 }
 
-func downloadRaw(spec, dest string) error {
+func downloadRaw(spec, dest string, retry retryConfig) error {
 	parts, err := splitSpec(spec)
 	if err != nil {
 		return err
@@ -141,17 +255,19 @@ func downloadRaw(spec, dest string) error {
 		return errors.New("raw expects OWNER/REPO/BRANCH/path/to/file")
 	}
 
-	resp, err := get(rawURL(parts))
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
 	name := parts[len(parts)-1]
-	return writeFile(resp.Body, resolveDest(dest, name), 0o644)
+	out := resolveDest(dest, name)
+	return withRetry(retry, func() error {
+		resp, err := get(rawURL(parts))
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		return writeFile(resp.Body, out, 0o644)
+	})
 }
 
-func downloadFromCodeload(spec, dest string, recursive bool) error {
+func downloadFromCodeload(spec, dest string, recursive bool, retry retryConfig) error {
 	parts, err := splitSpec(spec)
 	if err != nil {
 		return err
@@ -161,30 +277,32 @@ func downloadFromCodeload(spec, dest string, recursive bool) error {
 	}
 	owner, repo, branch := parts[0], parts[1], parts[2]
 
-	resp, err := get(codeloadArchiveURL(owner, repo, branch))
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
 	target := path.Clean(strings.Join(parts[3:], "/"))
 	if len(parts) == 3 {
 		target = ""
 	}
 
-	// No path given: download the whole archive unless -r asks to unpack it.
-	if target == "" && !recursive {
-		name := repo + "-" + branch + ".tar.gz"
-		return writeFile(resp.Body, resolveDest(dest, name), 0o644)
-	}
+	return withRetry(retry, func() error {
+		resp, err := get(codeloadArchiveURL(owner, repo, branch))
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
 
-	gz, err := gzip.NewReader(resp.Body)
-	if err != nil {
-		return err
-	}
-	defer gz.Close()
+		// No path given: download the whole archive unless -r asks to unpack it.
+		if target == "" && !recursive {
+			name := repo + "-" + branch + ".tar.gz"
+			return writeFile(resp.Body, resolveDest(dest, name), 0o644)
+		}
 
-	return extractTarArchive(gz, owner, repo, branch, target, dest, recursive)
+		gz, err := gzip.NewReader(resp.Body)
+		if err != nil {
+			return err
+		}
+		defer gz.Close()
+
+		return extractTarArchive(gz, owner, repo, branch, target, dest, recursive)
+	})
 }
 
 func extractTarArchive(r io.Reader, owner, repo, branch, target, dest string, recursive bool) error {

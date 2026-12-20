@@ -11,6 +11,12 @@ gurl codeload [-r] OWNER/REPO/BRANCH[/path/to/file|dir] [dest]
 
 `dest` 省略时默认是当前目录 `.`。
 
+选项：
+
+- `-r`, `--recursive`：递归解出目录（仅 `codeload`）。
+- `--retry N`：失败后最多重试 `N` 次，默认 `0`（不重试）。只对网络错误和 HTTP 408/429/5xx 重试，404 等不重试。
+- `--retry-delay D`：每次重试前的等待时间，默认 `1s`；可写 `2`（秒）或 Go duration 如 `500ms`、`2s`。
+
 - `raw`：从 `raw.githubusercontent.com` 下载单个文件。
 - `codeload`：从 `codeload.github.com` 下载该分支的 `tar.gz` 归档，并流式取出指定文件。
   - 路径是文件：保存该文件。
@@ -38,6 +44,9 @@ gurl codeload github/gitignore/main/Global out/
 # 下载整分支归档 / 解压整分支
 gurl codeload octocat/Hello-World/master out/
 gurl codeload -r octocat/Hello-World/master out/
+
+# 失败重试 3 次，每次间隔 2 秒
+gurl raw --retry 3 --retry-delay 2 octocat/Hello-World/master/README out/
 ```
 
 ### 目标路径规则
