@@ -1,0 +1,4 @@
+# Keep GitHub's language stats focused on the Go source.
+*.go linguist-language=Go linguist-detectable=true
+*.md linguist-documentation
+LICENSE linguist-documentation
