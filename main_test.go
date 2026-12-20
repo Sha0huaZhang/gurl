@@ -1031,3 +1031,64 @@ func TestRunReleaseRecursiveRejected(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestCheckRedirectRejectsHTTPSDowngrade(t *testing.T) {
+	hit := false
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = true
+		io.WriteString(w, "insecure")
+	}))
+	defer httpSrv.Close()
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, httpSrv.URL+"/downgrade", http.StatusFound)
+	}))
+	defer tlsSrv.Close()
+
+	client := buildHTTPClient(nil, true)
+	if _, err := client.Get(tlsSrv.URL); err == nil ||
+		!strings.Contains(err.Error(), "refusing redirect from https to http") {
+		t.Fatalf("err = %v, want https downgrade refusal", err)
+	}
+	if hit {
+		t.Fatal("downgraded HTTP target should not be requested")
+	}
+}
+
+func TestCheckRedirectAllowsHTTPS(t *testing.T) {
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			http.Redirect(w, r, "/final", http.StatusFound)
+			return
+		}
+		io.WriteString(w, "secure ok")
+	}))
+	defer tlsSrv.Close()
+
+	client := buildHTTPClient(nil, true)
+	resp, err := client.Get(tlsSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "secure ok" {
+		t.Fatalf("got %q", data)
+	}
+}
+
+func TestCheckRedirectLimit(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, srv.URL+"/next", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	client := buildHTTPClient(nil, false)
+	if _, err := client.Get(srv.URL); err == nil ||
+		!strings.Contains(err.Error(), "stopped after 10 redirects") {
+		t.Fatalf("err = %v, want redirect limit error", err)
+	}
+}

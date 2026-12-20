@@ -28,6 +28,8 @@ gurl release OWNER/REPO[/TAG]/ASSET [dest]
 - `-y`, `--yes`：预先同意提示，例如在脚本里使用 `--skip-ssl -y`。
 - `--sha256 HEX`：下载完成后校验文件的 SHA-256，不匹配则删除文件并报错。适用于 `raw` 单文件、`codeload` 单文件或整包归档；与 `-r` 递归解出多个文件不兼容。也接受 `sha256:<hex>` 前缀写法（大小写不敏感）。
 
+重定向策略：默认自动跟随（包括 `release` 下载的 302），最多 10 次；拒绝 HTTPS 降级到 HTTP，也拒绝非 `http(s)` 的跳转目标。
+
 - `raw`：从 `raw.githubusercontent.com` 下载单个文件。
 - `codeload`：从 `codeload.github.com` 下载该分支的 `tar.gz` 归档，并流式取出指定文件。
   - 路径是文件：保存该文件。

@@ -28,6 +28,8 @@ Options:
 - `-y`, `--yes`: pre-confirm prompts, e.g. `--skip-ssl -y` in scripts.
 - `--sha256 HEX`: verify the SHA-256 of the downloaded file; on mismatch the file is deleted and an error is returned. Works for a `raw` file, a single extracted `codeload` file, or a whole `codeload` archive; not supported together with `-r` multi-file extraction. Also accepts a `sha256:<hex>` prefix (case-insensitive).
 
+Redirect policy: redirects are followed automatically (including the 302 from `release` downloads), up to 10 hops; HTTPS to HTTP downgrades and redirects to non-`http(s)` schemes are refused.
+
 - `raw`: download a single file from `raw.githubusercontent.com`.
 - `codeload`: download the branch's `tar.gz` archive from `codeload.github.com` and stream out the requested path.
   - Path is a file: save that file.
