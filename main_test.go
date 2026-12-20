@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -195,7 +197,7 @@ func TestDownloadRawHTTP(t *testing.T) {
 	defer func() { rawBaseURL = orig }()
 
 	out := filepath.Join(t.TempDir(), "out.txt")
-	if err := downloadRaw("owner/repo/main/my file.txt", out, retryConfig{}); err != nil {
+	if err := downloadRaw("owner/repo/main/my file.txt", out, downloadOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(out)
@@ -215,7 +217,7 @@ func TestDownloadRawHTTPNotFound(t *testing.T) {
 	defer func() { rawBaseURL = orig }()
 
 	out := filepath.Join(t.TempDir(), "out.txt")
-	if err := downloadRaw("owner/repo/main/missing.txt", out, retryConfig{}); err == nil {
+	if err := downloadRaw("owner/repo/main/missing.txt", out, downloadOptions{}); err == nil {
 		t.Fatal("expected error for 404")
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
@@ -238,7 +240,7 @@ func TestDownloadCodeloadHTTP(t *testing.T) {
 	defer func() { codeloadBaseURL = orig }()
 
 	out := t.TempDir()
-	if err := downloadFromCodeload("owner/repo/main/dir/a.txt", out, false, retryConfig{}); err != nil {
+	if err := downloadFromCodeload("owner/repo/main/dir/a.txt", out, false, downloadOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(out, "a.txt"))
@@ -250,7 +252,7 @@ func TestDownloadCodeloadHTTP(t *testing.T) {
 	}
 
 	whole := t.TempDir()
-	if err := downloadFromCodeload("owner/repo/main", whole, false, retryConfig{}); err != nil {
+	if err := downloadFromCodeload("owner/repo/main", whole, false, downloadOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := os.ReadFile(filepath.Join(whole, "repo-main.tar.gz"))
@@ -323,7 +325,7 @@ func TestRetryLimit(t *testing.T) {
 	defer func() { rawBaseURL = orig }()
 
 	out := filepath.Join(t.TempDir(), "out.txt")
-	err := downloadRaw("owner/repo/main/a.txt", out, retryConfig{retries: 2})
+	err := downloadRaw("owner/repo/main/a.txt", out, downloadOptions{retry: retryConfig{retries: 2}})
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -344,7 +346,7 @@ func TestNoRetryOn404(t *testing.T) {
 	defer func() { rawBaseURL = orig }()
 
 	out := filepath.Join(t.TempDir(), "out.txt")
-	if err := downloadRaw("owner/repo/main/a.txt", out, retryConfig{retries: 3}); err == nil {
+	if err := downloadRaw("owner/repo/main/a.txt", out, downloadOptions{retry: retryConfig{retries: 3}}); err == nil {
 		t.Fatal("expected error")
 	}
 	if attempts != 1 {
@@ -394,6 +396,285 @@ func TestRunInvalidRetryFlags(t *testing.T) {
 	} {
 		if err := run(args); err == nil {
 			t.Errorf("run(%q) succeeded, want error", args)
+		}
+	}
+}
+
+func testPayload(n int) []byte {
+	p := make([]byte, n)
+	for i := range p {
+		p[i] = byte((i*7 + 11) % 251)
+	}
+	return p
+}
+
+func serveRange(w http.ResponseWriter, r *http.Request, payload []byte, starts *[]int64) {
+	start := int64(0)
+	if h := r.Header.Get("Range"); h != "" {
+		v := strings.TrimSuffix(strings.TrimPrefix(h, "bytes="), "-")
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			http.Error(w, "bad range", http.StatusBadRequest)
+			return
+		}
+		start = n
+	}
+	if starts != nil {
+		*starts = append(*starts, start)
+	}
+	size := int64(len(payload))
+	w.Header().Set("Accept-Ranges", "bytes")
+	if start >= size {
+		w.Header().Set("Content-Range", "bytes */"+strconv.FormatInt(size, 10))
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(size-start, 10))
+	if start > 0 {
+		w.Header().Set("Content-Range", "bytes "+strconv.FormatInt(start, 10)+"-"+
+			strconv.FormatInt(size-1, 10)+"/"+strconv.FormatInt(size, 10))
+		w.WriteHeader(http.StatusPartialContent)
+	}
+	w.Write(payload[start:])
+}
+
+func TestResumeTrimsTailAndContinues(t *testing.T) {
+	payload := testPayload(1024 * 1024)
+	good := int64(768 * 1024)
+	corrupt := int64(100 * 1024)
+	partial := append([]byte{}, payload[:good-corrupt]...)
+	partial = append(partial, make([]byte, corrupt)...)
+
+	var starts []int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveRange(w, r, payload, &starts)
+	}))
+	defer srv.Close()
+	orig := rawBaseURL
+	rawBaseURL = srv.URL
+	defer func() { rawBaseURL = orig }()
+
+	out := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(out+".part", partial, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := downloadRaw("owner/repo/main/big.bin", out, downloadOptions{resume: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("resumed file does not match payload")
+	}
+	wantStart := good - resumeOverlap
+	if len(starts) != 1 || starts[0] != wantStart {
+		t.Fatalf("range starts = %v, want [%d]", starts, wantStart)
+	}
+	if _, err := os.Stat(out + ".part"); !os.IsNotExist(err) {
+		t.Fatalf("partial file should be gone, stat err = %v", err)
+	}
+}
+
+func TestRunResumeFlag(t *testing.T) {
+	payload := testPayload(400 * 1024)
+	var starts []int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveRange(w, r, payload, &starts)
+	}))
+	defer srv.Close()
+	orig := rawBaseURL
+	rawBaseURL = srv.URL
+	defer func() { rawBaseURL = orig }()
+
+	out := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(out+".part", payload[:300*1024], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"raw", "-C", "owner/repo/main/big.bin", out}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("resumed file does not match payload")
+	}
+	wantStart := int64(300*1024) - resumeOverlap
+	if len(starts) != 1 || starts[0] != wantStart {
+		t.Fatalf("range starts = %v, want [%d]", starts, wantStart)
+	}
+}
+
+func TestResumeRestartsWithIgnoredRange(t *testing.T) {
+	payload := testPayload(400 * 1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.Write(payload)
+	}))
+	defer srv.Close()
+	orig := rawBaseURL
+	rawBaseURL = srv.URL
+	defer func() { rawBaseURL = orig }()
+
+	out := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(out+".part", payload[:300*1024], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := downloadRaw("owner/repo/main/big.bin", out, downloadOptions{resume: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("file does not match payload after server ignored Range")
+	}
+}
+
+func TestResumeRestartsOnWrongContentRange(t *testing.T) {
+	payload := testPayload(400 * 1024)
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.Header().Set("Content-Range", "bytes 0-9/"+strconv.Itoa(len(payload)))
+			w.Header().Set("Content-Length", "10")
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write([]byte("wrongrange"))
+			return
+		}
+		serveRange(w, r, payload, nil)
+	}))
+	defer srv.Close()
+	orig := rawBaseURL
+	rawBaseURL = srv.URL
+	defer func() { rawBaseURL = orig }()
+
+	out := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(out+".part", payload[:300*1024], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := downloadRaw("owner/repo/main/big.bin", out, downloadOptions{resume: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("file does not match payload after range mismatch")
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+}
+
+func TestResumeRetryAfterDrop(t *testing.T) {
+	payload := testPayload(1024 * 1024)
+	var starts []int64
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.Write(payload[:600*1024])
+			w.(http.Flusher).Flush()
+			return
+		}
+		serveRange(w, r, payload, &starts)
+	}))
+	defer srv.Close()
+	orig := rawBaseURL
+	rawBaseURL = srv.URL
+	defer func() { rawBaseURL = orig }()
+
+	out := filepath.Join(t.TempDir(), "big.bin")
+	err := downloadRaw("owner/repo/main/big.bin", out, downloadOptions{
+		resume: true,
+		retry:  retryConfig{retries: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("file does not match payload after retry")
+	}
+	wantStart := int64(600*1024) - resumeOverlap
+	if attempts != 2 || len(starts) != 1 || starts[0] != wantStart {
+		t.Fatalf("attempts=%d starts=%v, want 2 attempts and start %d", attempts, starts, wantStart)
+	}
+}
+
+func TestTrimPartialTailFloor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(5 * 1024 * 1024); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	floor := int64(5*1024*1024 - 100*1024)
+	if got := trimPartialTail(path, floor); got != floor {
+		t.Fatalf("trimPartialTail = %d, want %d", got, floor)
+	}
+	if got := fileSize(path); got != floor {
+		t.Fatalf("file size = %d, want %d", got, floor)
+	}
+}
+
+func TestResumeCodeloadExtraction(t *testing.T) {
+	big := make([]byte, 600*1024)
+	if _, err := rand.New(rand.NewSource(1)).Read(big); err != nil {
+		t.Fatal(err)
+	}
+	archive := gzipData(t, makeArchive(t, []tarEntry{
+		{name: "repo-main/big/", dir: true},
+		{name: "repo-main/big/data.bin", body: string(big)},
+	}))
+	var starts []int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveRange(w, r, archive, &starts)
+	}))
+	defer srv.Close()
+	orig := codeloadBaseURL
+	codeloadBaseURL = srv.URL
+	defer func() { codeloadBaseURL = orig }()
+
+	out := t.TempDir()
+	work := codeloadWorkPath(out, "big/data.bin", "owner", "repo", "main")
+	partial := archive[:len(archive)-100*1024]
+	if err := os.WriteFile(work+".part", partial, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := downloadFromCodeload("owner/repo/main/big/data.bin", out, false, downloadOptions{resume: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(out, "data.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, big) {
+		t.Fatal("extracted file does not match payload")
+	}
+	wantStart := int64(len(partial)) - resumeOverlap
+	if len(starts) != 1 || starts[0] != wantStart {
+		t.Fatalf("range starts = %v, want [%d]", starts, wantStart)
+	}
+	for _, p := range []string{work, work + ".part"} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("work file %s should be gone, stat err = %v", p, err)
 		}
 	}
 }

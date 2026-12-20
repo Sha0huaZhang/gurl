@@ -14,7 +14,11 @@ gurl codeload [-r] OWNER/REPO/BRANCH[/path/to/file|dir] [dest]
 选项：
 
 - `-r`, `--recursive`：递归解出目录（仅 `codeload`）。
-- `--retry N`：失败后最多重试 `N` 次，默认 `0`（不重试）。只对网络错误和 HTTP 408/429/5xx 重试，404 等不重试。
+- `-C`, `--continue`：断点续传（类似 `curl -C -`）。下载过程中先写到 `<目标>.part`，失败后重新执行同一条带 `-C` 的命令即可继续；成功后再改名为目标文件。
+  - 续传前会把 `.part` 末尾剪掉 256 KiB 再发 `Range`，避免上次中断留下的半块数据混进结果（同类处理参考了 Summerwave）。
+  - 会校验 `206` 的 `Content-Range` 起点；服务器不支持 Range 返回 `200` 或返回 `416` 时会丢弃残缺文件从头重下。
+  - `codeload` 解包文件/目录时，`-C` 会把归档下载到同目录临时文件 `.gurl-<repo>-<hash>.tar.gz`（中断后保留下 `.part`）再解压，成功后清理。
+- `--retry N`：失败后最多重试 `N` 次，默认 `0`（不重试）。只对网络错误和 HTTP 408/429/5xx 重试，404 等不重试。开启 `-C` 时重试也会接着 `.part` 续传。
 - `--retry-delay D`：每次重试前的等待时间，默认 `1s`；可写 `2`（秒）或 Go duration 如 `500ms`、`2s`。
 
 - `raw`：从 `raw.githubusercontent.com` 下载单个文件。
@@ -47,6 +51,9 @@ gurl codeload -r octocat/Hello-World/master out/
 
 # 失败重试 3 次，每次间隔 2 秒
 gurl raw --retry 3 --retry-delay 2 octocat/Hello-World/master/README out/
+
+# 断点续传（中断后再执行同一条命令）
+gurl raw -C owner/repo/main/big.bin out/
 ```
 
 ### 目标路径规则
