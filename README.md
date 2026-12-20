@@ -78,14 +78,14 @@ Downloads write to a temporary file in the same directory and rename on success,
 In PowerShell / cmd, Windows paths work directly:
 
 ```powershell
-gurl raw owner/repo/main/a.txt C:\Users\HISNAME\Downloads\
+gurl raw owner/repo/main/a.txt C:\Users\YOURNAME\Downloads\
 ```
 
 In Git Bash, backslashes are treated as escapes; use quotes or `/c/...`:
 
 ```bash
-gurl raw owner/repo/main/a.txt 'C:\Users\HISNAME\Downloads\'
-gurl raw owner/repo/main/a.txt /c/Users/HISNAME/Downloads/
+gurl raw owner/repo/main/a.txt 'C:\Users\YOURNAME\Downloads\'
+gurl raw owner/repo/main/a.txt /c/Users/YOURNAME/Downloads/
 ```
 
 Cross-compile for Windows:

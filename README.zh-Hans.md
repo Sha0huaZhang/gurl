@@ -78,14 +78,14 @@ gurl raw --skip-ssl -y owner/repo/main/a.txt out/
 在 PowerShell / cmd 里直接写 Windows 路径即可：
 
 ```powershell
-gurl raw owner/repo/main/a.txt C:\Users\HISNAME\Downloads\
+gurl raw owner/repo/main/a.txt C:\Users\YOURNAME\Downloads\
 ```
 
 在 Git Bash 里反斜杠会被当成转义符，用单引号或 `/c/...`：
 
 ```bash
-gurl raw owner/repo/main/a.txt 'C:\Users\HISNAME\Downloads\'
-gurl raw owner/repo/main/a.txt /c/Users/HISNAME/Downloads/
+gurl raw owner/repo/main/a.txt 'C:\Users\YOURNAME\Downloads\'
+gurl raw owner/repo/main/a.txt /c/Users/YOURNAME/Downloads/
 ```
 
 交叉编译 Windows 可执行文件：
