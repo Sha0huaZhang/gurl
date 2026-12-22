@@ -12,10 +12,12 @@ gurl codeload [-r] OWNER/REPO/BRANCH[/path/to/file|dir] [dest]
 gurl release OWNER/REPO[/TAG]/ASSET [dest]
 ```
 
-`dest` defaults to `.` (the current directory). `gurl help`, `gurl -h`, and `gurl --help` all show usage.
+`dest` defaults to `.` (the current directory). `gurl help`, `gurl -h`, and `gurl --help` all show usage. `gurl -V` / `gurl --version` prints the version.
 
 Options:
 
+- `-V`, `--version`: print the version.
+- `-v`, `--verbose`: print detailed request and response information.
 - `-r`, `--recursive`: recursively extract a directory (`codeload` only).
 - `-C`, `--continue`: resume an interrupted download (like `curl -C -`). Writes to `<dest>.part` first; rerun the same command with `-C` to continue, and the file is renamed to the destination after success.
   - Before resuming, the tail of the `.part` file is trimmed by 256 KiB before sending `Range`, so a half-written block from an interrupted run cannot corrupt the result (similar handling to Summerwave).

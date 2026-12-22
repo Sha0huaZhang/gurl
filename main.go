@@ -20,7 +20,9 @@ import (
 	"time"
 )
 
-const userAgent = "gurl/0.1"
+const version = "0.2.1"
+
+const userAgent = "gurl/" + version
 
 const usage = `usage:
   gurl raw OWNER/REPO/BRANCH/path/to/file [dest]
@@ -29,6 +31,8 @@ const usage = `usage:
 
 dest defaults to . (current directory).
   -h, --help              show this help (also: gurl help)
+  -V, --version           show version
+  -v, --verbose           show detailed download information
   -r, --recursive         extract a directory recursively (codeload only)
   -C, --continue          resume interrupted downloads (like curl -C -)
       --retry N           retry failed downloads up to N times (default 0)
@@ -65,6 +69,7 @@ func main() {
 func run(args []string) error {
 	recursive := false
 	resume := false
+	verbose := false
 	skipSSL := false
 	allowDowngrade := false
 	silent := false
@@ -86,6 +91,11 @@ func run(args []string) error {
 			recursive = true
 		case a == "-C" || a == "--continue":
 			resume = true
+		case a == "-V" || a == "--version":
+			fmt.Fprintln(stdout, "gurl "+version)
+			return nil
+		case a == "-v" || a == "--verbose":
+			verbose = true
 		case a == "--skip-ssl":
 			skipSSL = true
 		case a == "--allow-downgrade":
@@ -180,12 +190,14 @@ func run(args []string) error {
 	}
 
 	opts := downloadOptions{
-		retry:  retry,
-		resume: resume,
-		sha256: sha256Sum,
-		silent: silent,
-		dryRun: dryRun,
-		client: buildHTTPClient(proxyURL, skipSSL, allowDowngrade),
+		retry:    retry,
+		resume:   resume,
+		verbose:  verbose,
+		sha256:   sha256Sum,
+		silent:   silent,
+		dryRun:   dryRun,
+		progress: !silent && !dryRun && stderrIsTerminal(),
+		client:   buildHTTPClient(proxyURL, skipSSL, allowDowngrade),
 	}
 	switch cmd {
 	case "raw":
@@ -387,6 +399,7 @@ type retryConfig struct {
 type downloadOptions struct {
 	retry    retryConfig
 	resume   bool
+	verbose  bool
 	sha256   string
 	silent   bool
 	dryRun   bool
@@ -396,6 +409,13 @@ type downloadOptions struct {
 
 func (o downloadOptions) logf(format string, args ...any) {
 	if o.silent {
+		return
+	}
+	fmt.Fprintf(stdout, format+"\n", args...)
+}
+
+func (o downloadOptions) verbosef(format string, args ...any) {
+	if o.silent || !o.verbose {
 		return
 	}
 	fmt.Fprintf(stdout, format+"\n", args...)
@@ -428,6 +448,16 @@ func isRetryable(err error) bool {
 	}
 	if errors.Is(err, gzip.ErrChecksum) {
 		return true
+	}
+	// 本地文件系统错误（磁盘满、权限不足等）不应重试。
+	// syscall.Errno 实现了 net.Error，不排除会被误判为网络错误。
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return false
+	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return false
 	}
 	var ne net.Error
 	return errors.As(err, &ne)
@@ -537,11 +567,13 @@ func downloadDirectFile(link, out string, opts downloadOptions) error {
 		}
 	} else {
 		if err := withRetry(opts.retry, func() error {
+			opts.verbosef("GET %s", link)
 			resp, err := get(client, link)
 			if err != nil {
 				return err
 			}
 			defer resp.Body.Close()
+			opts.verbosef("HTTP %s", resp.Status)
 			body, progress := progressReader(resp.Body, opts, resp.ContentLength, 0)
 			err = writeFile(body, out, 0o644)
 			if progress != nil {
@@ -644,11 +676,13 @@ func downloadFromCodeload(spec, dest string, recursive bool, opts downloadOption
 		}
 	} else {
 		if err := withRetry(opts.retry, func() error {
+			opts.verbosef("GET %s", link)
 			resp, err := get(client, link)
 			if err != nil {
 				return err
 			}
 			defer resp.Body.Close()
+			opts.verbosef("HTTP %s", resp.Status)
 
 			body, progress := progressReader(resp.Body, opts, resp.ContentLength, 0)
 			gz, err := gzip.NewReader(body)
@@ -784,11 +818,16 @@ func downloadWithResume(client *http.Client, link, finalPath string, perm os.Fil
 	inner:
 		for {
 			floor = existing
+			opts.verbosef("GET %s", link)
+			if existing > 0 {
+				opts.verbosef("RANGE bytes=%d-", existing)
+			}
 			resp, err := getWithRange(client, link, existing)
 			if err != nil {
 				lastErr = err
 				break inner
 			}
+			opts.verbosef("HTTP %s", resp.Status)
 
 			switch resp.StatusCode {
 			case http.StatusRequestedRangeNotSatisfiable:

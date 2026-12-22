@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -287,6 +290,33 @@ func TestParseDelay(t *testing.T) {
 	for _, in := range []string{"", "abc", "-1", "-1s"} {
 		if _, err := parseDelay(in); err == nil {
 			t.Errorf("parseDelay(%q) succeeded, want error", in)
+		}
+	}
+}
+
+func TestIsRetryable(t *testing.T) {
+	retryable := []error{
+		&statusError{code: http.StatusInternalServerError},
+		&statusError{code: http.StatusTooManyRequests},
+		io.ErrUnexpectedEOF,
+		gzip.ErrChecksum,
+		&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED},
+		&url.Error{Op: "Get", URL: "https://example.invalid", Err: &net.DNSError{IsNotFound: true}},
+	}
+	for _, err := range retryable {
+		if !isRetryable(err) {
+			t.Errorf("isRetryable(%v) = false, want true", err)
+		}
+	}
+	notRetryable := []error{
+		&statusError{code: http.StatusNotFound},
+		&os.PathError{Op: "write", Path: "a", Err: syscall.ENOSPC},
+		&os.PathError{Op: "open", Path: "a", Err: syscall.EACCES},
+		&os.LinkError{Op: "rename", Old: "a", New: "b", Err: syscall.ENOSPC},
+	}
+	for _, err := range notRetryable {
+		if isRetryable(err) {
+			t.Errorf("isRetryable(%v) = true, want false", err)
 		}
 	}
 }
@@ -688,10 +718,47 @@ func TestHelpForms(t *testing.T) {
 			t.Errorf("run(%q) = %v, want errHelp", args, err)
 		}
 	}
-	for _, flag := range []string{"gurl release", "-h, --help", "--proxy", "--skip-ssl", "--allow-downgrade", "-s, --silent", "--dry-run", "-y, --yes", "--sha256"} {
+	for _, flag := range []string{"gurl release", "-h, --help", "-V, --version", "-v, --verbose", "--proxy", "--skip-ssl", "--allow-downgrade", "-s, --silent", "--dry-run", "-y, --yes", "--sha256"} {
 		if !strings.Contains(usage, flag) {
 			t.Errorf("usage should mention %s", flag)
 		}
+	}
+}
+
+func TestVersion(t *testing.T) {
+	for _, flag := range []string{"-V", "--version"} {
+		output, err := captureStdout(t, func() error {
+			return run([]string{flag})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if output != "gurl "+version+"\n" {
+			t.Fatalf("version output = %q, want %q", output, "gurl "+version+"\n")
+		}
+	}
+}
+
+func TestVerbose(t *testing.T) {
+	payload := []byte("verbose")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(payload)
+	}))
+	defer srv.Close()
+	orig := rawBaseURL
+	rawBaseURL = srv.URL
+	defer func() { rawBaseURL = orig }()
+
+	out := filepath.Join(t.TempDir(), "a.txt")
+	output, err := captureStdout(t, func() error {
+		return run([]string{"raw", "-v", "owner/repo/main/a.txt", out})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, "GET "+srv.URL+"/owner/repo/main/a.txt") ||
+		!strings.Contains(output, "HTTP 200 OK") {
+		t.Fatalf("verbose output = %q", output)
 	}
 }
 
@@ -1340,5 +1407,75 @@ func TestDownloadProgressOutput(t *testing.T) {
 	got := buf.String()
 	if !strings.Contains(got, "#") || !strings.Contains(got, "100%") {
 		t.Fatalf("progress output = %q", got)
+	}
+}
+
+func TestRunWiresTerminalProgress(t *testing.T) {
+	payload := bytes.Repeat([]byte("x"), 4096)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.Write(payload)
+	}))
+	defer srv.Close()
+	origRaw := rawBaseURL
+	rawBaseURL = srv.URL
+	defer func() { rawBaseURL = origRaw }()
+	origTerminal := stderrIsTerminal
+	stderrIsTerminal = func() bool { return true }
+	defer func() { stderrIsTerminal = origTerminal }()
+	origOut := progressOutput
+	var buf bytes.Buffer
+	progressOutput = &buf
+	defer func() { progressOutput = origOut }()
+
+	out := filepath.Join(t.TempDir(), "a.txt")
+	if _, err := captureStdout(t, func() error {
+		return run([]string{"raw", "owner/repo/main/a.txt", out})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.String(); !strings.Contains(got, "100%") {
+		t.Fatalf("progress output = %q, want completed bar", got)
+	}
+}
+
+func TestRunProgressDisabledCases(t *testing.T) {
+	payload := bytes.Repeat([]byte("x"), 4096)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.Write(payload)
+	}))
+	defer srv.Close()
+	origRaw := rawBaseURL
+	rawBaseURL = srv.URL
+	defer func() { rawBaseURL = origRaw }()
+	origTerminal := stderrIsTerminal
+	defer func() { stderrIsTerminal = origTerminal }()
+	origOut := progressOutput
+	defer func() { progressOutput = origOut }()
+
+	cases := []struct {
+		name     string
+		terminal bool
+		args     []string
+	}{
+		{"non-terminal", false, []string{"raw"}},
+		{"silent", true, []string{"raw", "-s"}},
+		{"dry-run", true, []string{"raw", "--dry-run"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stderrIsTerminal = func() bool { return tc.terminal }
+			var buf bytes.Buffer
+			progressOutput = &buf
+			out := filepath.Join(t.TempDir(), "a.txt")
+			args := append(append([]string{}, tc.args...), "owner/repo/main/a.txt", out)
+			if _, err := captureStdout(t, func() error { return run(args) }); err != nil {
+				t.Fatal(err)
+			}
+			if buf.Len() != 0 {
+				t.Fatalf("progress output = %q, want empty", buf.String())
+			}
+		})
 	}
 }

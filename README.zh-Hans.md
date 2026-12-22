@@ -12,10 +12,12 @@ gurl codeload [-r] OWNER/REPO/BRANCH[/path/to/file|dir] [dest]
 gurl release OWNER/REPO[/TAG]/ASSET [dest]
 ```
 
-`dest` 省略时默认是当前目录 `.`。`gurl help`、`gurl -h`、`gurl --help` 均可查看用法。
+`dest` 省略时默认是当前目录 `.`。`gurl help`、`gurl -h`、`gurl --help` 均可查看用法；`gurl -V` / `gurl --version` 可查看版本。
 
 选项：
 
+- `-V`, `--version`：显示版本。
+- `-v`, `--verbose`：显示详细的请求和响应信息。
 - `-r`, `--recursive`：递归解出目录（仅 `codeload`）。
 - `-C`, `--continue`：断点续传（类似 `curl -C -`）。下载过程中先写到 `<目标>.part`，失败后重新执行同一条带 `-C` 的命令即可继续；成功后再改名为目标文件。
   - 续传前会把 `.part` 末尾剪掉 256 KiB 再发 `Range`，避免上次中断留下的半块数据混进结果（同类处理参考了 Summerwave）。
